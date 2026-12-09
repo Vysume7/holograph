@@ -20,6 +20,13 @@ text, formulas and TikZ figures included, as an iPad-style PDF or a photo of pap
 
 [中文说明](#中文说明) · [Project page with live demos](https://blog.oppenheimer123.xyz/projects/holograph/)
 
+> **Fork / Extended Edition**: Based on [Feynman724/holograph](https://github.com/Feynman724/holograph) (MIT Licence, © 2026 Feynman Sun).  
+> Additional features in this fork:
+> - **University paper templates & lighting**: `university_hw` (`hw`), `uni_lab_grid` (`lab_grid`), `exam_paper` (`exam`), `looseleaf_b5` (`looseleaf`), plus `classroom` and `warm_desk` photo lighting.
+> - **Strikeout styles & messy presets**: `--strike-style auto|single|double|scribble` and named `--messy` presets (`exam`, `normal`, `rushed`, `deadline`).
+> - **Parser, math & figure upgrades**: AI Markdown cleanup (`preprocess_markdown`), merged-cell tables (`colspan`/`rowspan`), `\cancel{}` & `\bm{}` support, `--figure-wobble`, and expanded TikZ libraries.
+> - **Workflow & Colab hand builder**: `holograph batch`, auto-loaded `holograph.toml`, local `holograph web` UI (`127.0.0.1:7860`), and `colab/build_my_hand.ipynb` + `scripts/import_my_hand.sh`.
+
 Much homework does not need to be written by hand: problems you can already solve get copied out again, and the handwriting requirement is a formality. Holograph does that part.
 
 > ⭐ If Holograph is useful to you, please **star the repository**; it helps others find it.

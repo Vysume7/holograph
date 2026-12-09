@@ -185,6 +185,7 @@ class StylePage(Page):
         self.src, self.style = source, style
         self.glyphs = []
         self.line_id = 0
+        self.strike_style = "auto"
         if style is not None:
             self.slant = 0.0
             pop = {"rel_h_digit": 0.68, "base_off_digit": -0.14, "gap_digit": 0.14, "gap_cjk": 0.17, "slant_cjk": 7.4}
@@ -197,8 +198,8 @@ class StylePage(Page):
             self.style = st
 
     def crossed_out(self, ch, x, baseline, em):
-        """write a wrong character where ch goes, cross it out (one or two lines, or a scribble),
-        and return where ch now starts"""
+        """write a wrong character where ch goes, cross it out (single, double, or scribble; auto picks
+        one at random per strikeout), and return where ch now starts"""
         if kind_of(ch) == "cjk":
             pool = [c for c in list(self.src.g.get("own_cjk", {})) + list(self.src.g.get("cjk", {})) if c != ch]
         else:
@@ -213,19 +214,39 @@ class StylePage(Page):
         g = self.glyphs[-1]
         P = np.concatenate(g["strokes"])
         x0, y0, x1, y1 = P[:, 0].min(), P[:, 1].min(), P[:, 0].max(), P[:, 1].max()
+        h = max(y1 - y0, 0.25 * em)
+        style = getattr(self, "strike_style", "auto")
+        if style == "auto" or style not in ("single", "double", "scribble"):
+            style = self.rng.choice(["single", "double", "scribble"])
         out = []
-        if self.rng.random() < 0.6:                  # one or two lines through it
-            for k in range(self.rng.choice([1, 1, 2])):
-                yy = y0 + (y1 - y0) * self.rng.uniform(0.35, 0.65) + k * 0.12 * em
-                a = (x0 - 0.08 * em, yy + self.rng.uniform(-0.06, 0.06) * em)
-                c = (x1 + 0.08 * em, yy + self.rng.uniform(-0.06, 0.06) * em)
-                t = np.linspace(0, 1, 10)[:, None]
-                out.append(np.array(a) + (np.array(c) - np.array(a)) * t)
-        else:                                        # a scribble over it
-            n = self.rng.randint(4, 7)
-            xs = np.linspace(x0 - 0.05 * em, x1 + 0.05 * em, n * 2)
-            ys = np.where(np.arange(n * 2) % 2 == 0, y0 + 0.1 * (y1 - y0), y1 - 0.1 * (y1 - y0))
-            out.append(np.stack([xs + np.array([self.rng.uniform(-0.03, 0.03) * em for _ in xs]), ys], 1))
+        if style == "single":
+            t = np.linspace(0, 1, 10)[:, None]
+            y_c = y0 + h * self.rng.uniform(0.38, 0.62)
+            tilt = self.rng.uniform(0.14, 0.34) * h * self.rng.choice([-1, 1])
+            a = np.array([x0 - 0.10 * em, y_c + tilt])
+            c = np.array([x1 + 0.10 * em, y_c - tilt])
+            bow = np.array([0.0, self.rng.uniform(-0.05, 0.05) * em]) * np.sin(np.pi * t)
+            out.append(a + (c - a) * t + bow)
+        elif style == "double":
+            t = np.linspace(0, 1, 10)[:, None]
+            y_c = y0 + h * self.rng.uniform(0.42, 0.58)
+            tilt = self.rng.uniform(-0.18, 0.18) * h
+            sep = max(0.13 * em, 0.24 * h)
+            for k in (-0.5, 0.5):
+                yy = y_c + k * sep + self.rng.uniform(-0.02, 0.02) * em
+                a = np.array([x0 - self.rng.uniform(0.06, 0.12) * em, yy + tilt + self.rng.uniform(-0.04, 0.04) * em])
+                c = np.array([x1 + self.rng.uniform(0.06, 0.12) * em, yy - tilt + self.rng.uniform(-0.04, 0.04) * em])
+                bow = np.array([0.0, self.rng.uniform(-0.03, 0.03) * em]) * np.sin(np.pi * t)
+                out.append(a + (c - a) * t + bow)
+        else:                                        # a natural back-and-forth zigzag scribble over the box
+            n = self.rng.randint(5, 8)
+            xs = np.linspace(x0 - 0.06 * em, x1 + 0.06 * em, n * 2)
+            pts = []
+            for idx, xx in enumerate(xs):
+                dx = self.rng.uniform(-0.04, 0.04) * em
+                yy = (y0 + h * self.rng.uniform(-0.05, 0.18)) if idx % 2 == 0 else (y1 - h * self.rng.uniform(-0.05, 0.18))
+                pts.append([xx + dx, yy])
+            out.append(np.array(pts, dtype=np.float64))
         dark = self.rng.uniform(0.88, 1.0)
         for q in out:
             self.pen.stroke(q.astype(np.float64), dark=dark)

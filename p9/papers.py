@@ -138,8 +138,43 @@ def _papers():
                             decor=lab + [{"t": "text", "p": (86.0, 8.0), "s": "实 验 报 告", "size": 3.6, "c": (70, 70, 74)},
                                          {"t": "line", "p": (12.0, 40.0, 198.0, 40.0), "c": (90, 92, 96), "w": 0.35}])
     P["exercise_book"] = ruled(9.0, 28.0, color=(246, 244, 236), rule=(150, 182, 222), cols=((0.0, 210.0),),
-                               margin_mm=22.0, margin_color=RED, stock="exercise",
-                               decor=_header_fields(["第    次作业", "批改"], 12.0, x0=26.0, x1=190.0))
+                              margin_mm=22.0, margin_color=RED, stock="exercise",
+                              decor=_header_fields(["第    次作业", "批改"], 12.0, x0=26.0, x1=190.0))
+    P["university_hw"] = ruled(8.0, 31.0, color=(253, 253, 251), rule=(204, 206, 208), w=0.24,
+                              cols=((12.0, 198.0),), margin_mm=22.0, margin_color=RED, stock="print",
+                              fields=[(25.0 + k * 34.6 + 7.5, 16.6) for k in range(5)],
+                              decor=_header_fields(["课程", "姓名", "学号", "班级", "日期"], 17.0, x0=25.0, x1=198.0, size=2.6)
+                              + [{"t": "text", "p": (98.0, 9.5), "s": "作 业 纸", "size": 3.4, "c": (80, 82, 86)},
+                                 {"t": "line", "p": (12.0, 22.0, 198.0, 22.0), "c": (130, 134, 140), "w": 0.45},
+                                 {"t": "line", "p": (12.0, 23.2, 198.0, 23.2), "c": (130, 134, 140), "w": 0.22}])
+    uni_lab = _table(12.5, 12.0, 197.5, 36.0, 3, [0.15, 0.52, 0.65],
+                     {(0, 0): "实验名称", (0, 2): "专业", (1, 0): "姓名", (1, 2): "学号",
+                      (2, 0): "日期", (2, 2): "成绩"})
+    P["uni_lab_grid"] = {"color": (252, 252, 250), "rule_color": (180, 200, 228), "rule_w_mm": 0.17,
+                         "spacing_mm": 5.0, "first_mm": 44.0, "last_mm": 285.0,
+                         "columns_mm": [(12.5, 197.5)], "grid": True, "line_every": 2, "stock": "print",
+                         "fields": [(42.0, 18.0), (135.0, 18.0), (42.0, 26.0), (135.0, 26.0),
+                                    (42.0, 34.0), (135.0, 34.0)],
+                         "decor": uni_lab + [{"t": "text", "p": (86.0, 8.5), "s": "实 验 报 告", "size": 3.5,
+                                              "c": (72, 74, 78)}]}
+    seal = [{"t": "line", "p": (22.0, y, 22.0, min(y + 3.2, 287.0)), "c": (110, 112, 116), "w": 0.35}
+            for y in np.arange(10.0, 287.0, 5.6)]
+    seal += [{"t": "text", "p": (9.5, y), "s": ch, "size": 3.6, "c": (96, 98, 102)}
+             for ch, y in (("密", 85.0), ("封", 148.0), ("线", 211.0))]
+    P["exam_paper"] = ruled(8.5, 34.0, color=(253, 253, 251), rule=(202, 204, 208), w=0.24,
+                           cols=((28.0, 198.0),), stock="print",
+                           fields=[(28.0 + k * 42.5 + 8.0, 17.6) for k in range(4)],
+                           decor=_header_fields(["学院", "专业", "姓名", "学号"], 18.0, x0=28.0, x1=198.0, size=2.8)
+                           + seal
+                           + [{"t": "text", "p": (96.0, 10.5), "s": "答 题 纸", "size": 3.6, "c": (75, 77, 82)},
+                              {"t": "line", "p": (28.0, 24.5, 198.0, 24.5), "c": (120, 122, 126), "w": 0.35}])
+    punches = []
+    for k in range(26):
+        py = 23.5 + k * 10.0
+        punches.append({"t": "circle", "p": (9.5, py), "r": 2.3, "c": (236, 232, 220), "fill": (236, 232, 220), "w": 0})
+        punches.append({"t": "circle", "p": (9.5, py), "r": 2.3, "c": (196, 188, 174), "fill": None, "w": 0.22})
+    P["looseleaf_b5"] = ruled(7.5, 20.0, color=(252, 248, 232), rule=(212, 204, 188), w=0.22,
+                             cols=((17.0, 200.0),), stock="print", decor=punches)
     P["scratch"] = {"color": (236, 230, 212), "rule_color": (0, 0, 0), "rule_w": 0, "invisible": True,
                     "spacing_mm": 8.0, "first_mm": 14.0, "columns_mm": [(10.0, 202.0)], "stock": "scratch"}
     # ---- dark

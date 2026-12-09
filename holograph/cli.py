@@ -34,7 +34,8 @@ DESK_ALIAS = {"white": "white_desk", "desk": "white_desk", "木桌": "wood", "�
               "书": "book", "纸堆": "stack"}
 STOCKS = ["print", "spiral", "exercise", "notebook", "scratch", "legal"]
 DEFORMS = ["flat", "curl", "crease", "wrinkle", "corner"]
-LIGHTS = ["daylight", "lamp", "shadow", "flash"]
+LIGHTS = ["daylight", "lamp", "shadow", "flash", "classroom", "warm_desk"]
+STRIKE_STYLES = ["auto", "single", "double", "scribble"]
 SHEETS = ["short_zh", "long_zh", "short_en", "long_en"]
 SHEET_PDF = {"short_zh": "holograph_收集单_短表.pdf", "long_zh": "holograph_收集单_长表.pdf",
              "short_en": "holograph_sheet_short.pdf", "long_en": "holograph_sheet_long.pdf"}
@@ -59,17 +60,9 @@ class Parser(argparse.ArgumentParser):
         sys.exit(2)
 
 
-# ------------------------------------------------------------------ render
+# ------------------------------------------------------------------ render / batch
 
-def render_parser(sub):
-    p = sub.add_parser("render", help="把作业写成手写的 PDF / 照片",
-                       description="把 Markdown（主要）或 .tex 写的作业写成手写的样子。",
-                       formatter_class=argparse.RawDescriptionHelpFormatter,
-                       epilog="例子：\n  holograph render hw.md --hand preset:neat --look ipad pdf --out out/hw\n"
-                              "  holograph render hw.tex --hand 张三 --paper grid5_blue --look photo --desk wood "
-                              "--pen gel-blue\n  holograph render hw.md --config hw.toml\n\n"
-                              "其余 p3.write 的选项可以放在 -- 后面原样传过去。")
-    p.add_argument("input", nargs="?", help="作业文件：.md（Markdown + LaTeX 公式）或 .tex")
+def _add_render_options(p):
     p.add_argument("--config", help="配置文件 .toml 或 .json，键名和选项同名（hand、paper、look ...），命令行上的优先")
     p.add_argument("--hand", help="字迹：preset:<预设名>（如 preset:neat），或自己的档案名。holograph hands 列出全部")
     p.add_argument("--paper", help="纸张模板（默认 ruled_cream）。holograph papers 列出全部")
@@ -89,13 +82,51 @@ def render_parser(sub):
     p.add_argument("--header", help="第一页顶上写的表头，如 \"张三 2023010101 大学物理\"")
     p.add_argument("--page-numbers", action="store_true", default=None, help="每页底下写页码")
     p.add_argument("--strikeouts", type=float, help="写错再划掉的比例（默认 0）")
+    p.add_argument("--strike-style", choices=STRIKE_STYLES, help="划掉样式：" + " ".join(STRIKE_STYLES))
     p.add_argument("--figure-style", help="图：freehand（徒手，默认）或 ruler（用尺子画直线）")
+    p.add_argument("--figure-wobble", type=float, help="手绘图抖动倍数（默认 1.0）")
     p.add_argument("--pages", type=int, help="最多写几页")
     p.add_argument("--seed", type=int, help="随机种子：换一个数，同一份作业写出来就不一样")
+    p.add_argument("--debug", action="store_true", help="出错时打出完整的 Python 报错")
+
+
+def render_parser(sub):
+    p = sub.add_parser("render", help="把作业写成手写的 PDF / 照片",
+                       description="把 Markdown（主要）或 .tex 写的作业写成手写的样子。",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog="例子：\n  holograph render hw.md --hand preset:neat --look ipad pdf --out out/hw\n"
+                              "  holograph render hw.tex --hand 张三 --paper grid5_blue --look photo --desk wood "
+                              "--pen gel-blue\n  holograph render hw.md --config hw.toml\n\n"
+                              "其余 p3.write 的选项可以放在 -- 后面原样传过去。")
+    p.add_argument("input", nargs="?", help="作业文件：.md（Markdown + LaTeX 公式）或 .tex")
+    _add_render_options(p)
     p.add_argument("--out", help="输出前缀或目录，如 out/hw（得到 out/hw.pdf、out/hw_1_ipad.png ...）；"
                                  "默认在作业文件旁边，叫 <文件名>_手写")
-    p.add_argument("--debug", action="store_true", help="出错时打出完整的 Python 报错")
     p.set_defaults(func=cmd_render)
+    return p
+
+
+def batch_parser(sub):
+    p = sub.add_parser("batch", help="批量把多个 .md / .tex 文件写成手写",
+                       description="依次渲染一个或多个 .md / .tex 文件（或目录里的全部 .md / .tex）。",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog="例子：\n  holograph batch hw1.md hw2.md --hand preset:neat --out-dir out/\n"
+                              "  holograph batch docs/ --hand preset:neat --look pdf --out-dir out/")
+    p.add_argument("inputs", nargs="+", help="一个或多个 .md / .tex 文件或目录")
+    p.add_argument("--out-dir", default="out", help="输出目录（默认 out）")
+    _add_render_options(p)
+    p.set_defaults(func=cmd_batch)
+    return p
+
+
+def web_parser(sub):
+    p = sub.add_parser("web", help="启动本地网页界面，在浏览器里预览和生成手写",
+                       description="启动本地 HTTP 网页界面（仅绑定本机地址，零外部依赖）。")
+    p.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    p.add_argument("--port", type=int, default=7860, help="监听端口（默认 7860）")
+    p.add_argument("--no-open", action="store_true", help="启动后不自动打开浏览器")
+    p.add_argument("--debug", action="store_true", help="出错时打出完整的 Python 报错")
+    p.set_defaults(func=cmd_web)
     return p
 
 
@@ -123,40 +154,54 @@ def load_config(path):
     return {k.replace("-", "_"): v for k, v in cfg.items()}
 
 
-def cmd_render(a, extra, cwd):
-    known = {"input", "hand", "paper", "look", "pen", "ink", "pen_width", "desk", "background", "stock", "deform",
-             "light", "scan_mode", "messy", "messy_text", "messy_math", "header", "page_numbers", "strikeouts",
-             "figure_style", "pages", "seed", "out", "engine", "no_calib", "extra"}
+_RENDER_CFG_KEYS = {
+    "input", "hand", "paper", "look", "pen", "ink", "pen_width", "desk", "background", "stock", "deform",
+    "light", "scan_mode", "messy", "messy_text", "messy_math", "header", "page_numbers", "strikeouts",
+    "strike_style", "figure_style", "figure_wobble", "pages", "seed", "out", "engine", "no_calib", "extra",
+}
+
+
+def _find_default_config(cwd):
+    for p in (os.path.join(cwd, "holograph.toml"), os.path.expanduser("~/.config/holograph/config.toml")):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _apply_config(a, extra, cwd, ignore_io=False):
     if a.config:
         cpath = env.absolute(a.config, cwd)
-        cfg = load_config(cpath)
-        bad = sorted(set(cfg) - known)
-        if bad:
-            raise UserError(f"配置文件里有不认识的键：{' '.join(bad)}",
-                            "可用的键：" + " ".join(sorted(k for k in known if k != "background")))
-        cdir = os.path.dirname(cpath)
-        for k, v in cfg.items():
-            k = "desk" if k == "background" else k
-            if getattr(a, k, None) is None:
-                if k in ("input", "out") and isinstance(v, str):
-                    v = env.absolute(v, cdir)        # 配置文件里的路径相对配置文件
-                setattr(a, k, v)
-        extra = list(cfg.get("extra", [])) + extra
+        auto = False
+    else:
+        cpath = _find_default_config(cwd)
+        auto = True
+    if not cpath:
+        return extra
+    cfg = load_config(cpath)
+    bad = sorted(set(cfg) - _RENDER_CFG_KEYS)
+    if bad:
+        raise UserError(f"配置文件里有不认识的键：{' '.join(bad)}",
+                        "可用的键：" + " ".join(sorted(k for k in _RENDER_CFG_KEYS if k != "background")))
+    cdir = os.path.dirname(cpath)
+    for k, v in cfg.items():
+        if (auto or ignore_io) and k in ("input", "out"):
+            continue
+        k = "desk" if k == "background" else k
+        if getattr(a, k, None) is None:
+            if k in ("input", "out") and isinstance(v, str):
+                v = env.absolute(v, cdir)        # 配置文件里的路径相对配置文件
+            setattr(a, k, v)
+    return list(cfg.get("extra", [])) + extra
+
+
+def _prepare_render(a, extra):
     if isinstance(a.look, str):
         a.look = a.look.split()
     for k, v in DEFAULTS.items():
         if getattr(a, k) is None:
             setattr(a, k, v)
-    if not a.input:
-        raise UserError("没有给作业文件。", "holograph render 作业.md --hand preset:neat")
     if not a.hand:
         raise UserError("没有选字迹（--hand）。", "预设写 --hand preset:neat，自己的档案写 --hand <档案名>；holograph hands 列出全部。")
-    md = env.absolute(a.input, cwd)
-    if not os.path.exists(md):
-        raise UserError(f"找不到作业文件 {md}。")
-    if not md.lower().endswith((".md", ".markdown", ".tex", ".txt")):
-        raise UserError(f"{os.path.basename(md)} 不是 .md 或 .tex 文件。",
-                        "Markdown 解答存成 .md，LaTeX 存成 .tex（整份文档或只有正文都行）。")
 
     # 字迹、纸、样子、笔
     name = env.resolve_hand(str(a.hand))
@@ -182,11 +227,64 @@ def cmd_render(a, extra, cwd):
     desk = DESK_ALIAS.get(a.desk, a.desk) if a.desk else None
     for val, opts, what in ((desk, DESKS, "桌面背景"), (a.stock, STOCKS, "纸的种类"), (a.deform, DEFORMS, "纸的变形"),
                             (a.light, LIGHTS, "光照"), (a.scan_mode, ["color", "gray", "bw"], "扫描滤镜"),
-                            (a.figure_style, ["freehand", "ruler"], "图的画法")):
+                            (a.figure_style, ["freehand", "ruler"], "图的画法"),
+                            (a.strike_style, STRIKE_STYLES, "划掉样式")):
         if val and val not in opts:
             raise UserError(f"不认识的{what}：{val}", "可选：" + " ".join(opts))
     if a.messy is not None and not 0 <= a.messy <= 3:
         raise UserError("--messy 要在 0 到 3 之间。", "0 工整，1 原样，2 赶时间。")
+
+    # 外部程序和数据
+    engine = getattr(a, "engine", None)
+    no_calib = getattr(a, "no_calib", None)
+    if (engine or "tex") == "tex" and "--engine" not in extra:
+        env.check_pandoc()
+        env.check_tex()
+    env.need_files(env.RENDER_DATA, "写字")
+
+    def build_argv(md, out):
+        argv = ["--name", name, "--md", md, "--paper", paper, "--look", *a.look, "--out", out]
+        for opt, val in (("--pen", pen), ("--ink", ink), ("--pen-width", a.pen_width), ("--background", desk),
+                         ("--stock", a.stock), ("--deform", a.deform), ("--light", a.light),
+                         ("--scan-mode", a.scan_mode), ("--messy", a.messy), ("--messy-text", a.messy_text),
+                         ("--messy-math", a.messy_math), ("--header", a.header), ("--strikeouts", a.strikeouts),
+                         ("--strike-style", a.strike_style), ("--figure-style", a.figure_style),
+                         ("--figure-wobble", a.figure_wobble), ("--pages", a.pages), ("--seed", a.seed),
+                         ("--engine", engine)):
+            if val is not None:
+                argv += [opt, str(val)]
+        if a.page_numbers:
+            argv.append("--page-numbers")
+        if no_calib:
+            argv.append("--no-calib")
+        argv += extra
+        return argv
+
+    return name, paper, build_argv
+
+
+def _check_input_file(md):
+    if not os.path.exists(md):
+        raise UserError(f"找不到作业文件 {md}。")
+    if not md.lower().endswith((".md", ".markdown", ".tex", ".txt")):
+        raise UserError(f"{os.path.basename(md)} 不是 .md 或 .tex 文件。",
+                        "Markdown 解答存成 .md，LaTeX 存成 .tex（整份文档或只有正文都行）。")
+
+
+def _recent_outputs(out, t0):
+    base, od = os.path.basename(out), os.path.dirname(out) or "."
+    return sorted(f for f in os.listdir(od)
+                  if (f == base + ".pdf" or re.fullmatch(re.escape(base) + r"_\d+_[a-z]+\.(png|jpg)", f))
+                  and os.path.getmtime(os.path.join(od, f)) >= t0 - 1)
+
+
+def cmd_render(a, extra, cwd):
+    extra = _apply_config(a, extra, cwd)
+    if not a.input:
+        raise UserError("没有给作业文件。", "holograph render 作业.md --hand preset:neat")
+    md = env.absolute(a.input, cwd)
+    _check_input_file(md)
+    name, paper, build_argv = _prepare_render(a, extra)
 
     # 输出位置：hw.pdf / hw.png -> 前缀 hw；目录 -> 目录/<文件名>
     stem = os.path.splitext(os.path.basename(md))[0]
@@ -200,36 +298,78 @@ def cmd_render(a, extra, cwd):
         out = os.path.join(os.path.dirname(md), stem + "_手写")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    # 外部程序和数据
-    if (a.engine or "tex") == "tex" and "--engine" not in extra:
-        env.check_pandoc()
-        env.check_tex()
-    env.need_files(env.RENDER_DATA, "写字")
-
-    argv = ["--name", name, "--md", md, "--paper", paper, "--look", *a.look, "--out", out]
-    for opt, val in (("--pen", pen), ("--ink", ink), ("--pen-width", a.pen_width), ("--background", desk),
-                     ("--stock", a.stock), ("--deform", a.deform), ("--light", a.light),
-                     ("--scan-mode", a.scan_mode), ("--messy", a.messy), ("--messy-text", a.messy_text),
-                     ("--messy-math", a.messy_math), ("--header", a.header), ("--strikeouts", a.strikeouts),
-                     ("--figure-style", a.figure_style), ("--pages", a.pages), ("--seed", a.seed),
-                     ("--engine", a.engine)):
-        if val is not None:
-            argv += [opt, str(val)]
-    if a.page_numbers:
-        argv.append("--page-numbers")
-    if a.no_calib:
-        argv.append("--no-calib")
-    argv += extra
+    argv = build_argv(md, out)
     hand_zh = (f"预设 {name[7:]}（{env.PRESETS.get(name[7:], '')}）" if name.startswith("preset_") else f"档案 {name}")
     print(f"holograph：用{hand_zh}写 {os.path.basename(md)}，纸 {paper}，样子 {' '.join(a.look)}", flush=True)
     t0 = time.time()
     run_write(argv)
     dt = time.time() - t0
-    base, od = os.path.basename(out), os.path.dirname(out) or "."
-    files = sorted(f for f in os.listdir(od)
-                   if (f == base + ".pdf" or re.fullmatch(re.escape(base) + r"_\d+_[a-z]+\.(png|jpg)", f))
-                   and os.path.getmtime(os.path.join(od, f)) >= t0 - 1)
+    files = _recent_outputs(out, t0)
     print(f"完成，用时 {dt:.1f} 秒。输出在 {os.path.dirname(out)}：" + ("  ".join(files) if files else "（没有文件）"))
+
+
+def cmd_batch(a, extra, cwd):
+    extra = _apply_config(a, extra, cwd, ignore_io=True)
+    name, paper, build_argv = _prepare_render(a, extra)
+
+    files = []
+    for item in a.inputs:
+        p = env.absolute(item, cwd)
+        if os.path.isdir(p):
+            found = sorted(
+                os.path.join(p, fn) for fn in os.listdir(p)
+                if os.path.isfile(os.path.join(p, fn)) and fn.lower().endswith((".md", ".markdown", ".tex"))
+            )
+            if not found and len(a.inputs) == 1:
+                raise UserError(f"目录 {p} 里没有 .md 或 .tex 文件。")
+            files.extend(found)
+        else:
+            files.append(p)
+    if not files:
+        raise UserError("没有找到可写的 .md 或 .tex 文件。", "holograph batch 作业1.md 作业2.md --hand preset:neat")
+
+    out_dir = env.absolute(a.out_dir, cwd)
+    os.makedirs(out_dir, exist_ok=True)
+    hand_zh = (f"预设 {name[7:]}（{env.PRESETS.get(name[7:], '')}）" if name.startswith("preset_") else f"档案 {name}")
+    total = len(files)
+    print(f"holograph 批量：共 {total} 个文件，用{hand_zh}，纸 {paper}，样子 {' '.join(a.look)} -> {out_dir}", flush=True)
+
+    ok, fail = 0, 0
+    t_all = time.time()
+    for idx, md in enumerate(files, 1):
+        stem = os.path.splitext(os.path.basename(md))[0]
+        out = os.path.join(out_dir, stem)
+        print(f"[{idx}/{total}] 正在写 {os.path.basename(md)} -> {out}", flush=True)
+        t0 = time.time()
+        try:
+            _check_input_file(md)
+            run_write(build_argv(md, out))
+            dt = time.time() - t0
+            outs = _recent_outputs(out, t0)
+            ok += 1
+            print(f"[{idx}/{total}] 完成（{dt:.1f} 秒）：" + ("  ".join(outs) if outs else stem), flush=True)
+        except KeyboardInterrupt:
+            raise
+        except UserError as e:
+            fail += 1
+            sys.stderr.write(f"[{idx}/{total}] 失败（{os.path.basename(md)}）：{e.msg}\n"
+                             + (f"  怎么办：{e.hint}\n" if e.hint else ""))
+        except Exception as e:
+            if a.debug and total == 1:
+                raise
+            fail += 1
+            sys.stderr.write(f"[{idx}/{total}] 失败（{os.path.basename(md)}）：{explain(e)}\n")
+
+    dt_all = time.time() - t_all
+    print(f"\n批量完成：成功 {ok} / 失败 {fail}（共 {total} 个，用时 {dt_all:.1f} 秒）", flush=True)
+    if fail:
+        raise UserError(f"批量渲染有 {fail} 个文件失败（成功 {ok} / 失败 {fail}）。",
+                        "检查上面失败文件的报错，可加 --debug 查看详细堆栈。")
+
+
+def cmd_web(a, extra, cwd):
+    from holograph.web import serve
+    serve(host=a.host, port=a.port, open_browser=not a.no_open)
 
 
 def run_write(argv):
@@ -551,6 +691,8 @@ def build_parser():
     ap.add_argument("--version", action="version", version=f"holograph {__version__}")
     sub = ap.add_subparsers(dest="cmd", metavar="命令", parser_class=Parser)
     render_parser(sub)
+    batch_parser(sub)
+    web_parser(sub)
     sub.add_parser("hands", help="列出预设字迹和本机的字迹档案").set_defaults(func=cmd_hands, debug=False)
     sub.add_parser("papers", help="列出纸张模板").set_defaults(func=cmd_papers, debug=False)
     profile_parser(sub)

@@ -31,7 +31,7 @@ INKS = {"black": (24, 24, 30), "gel": (22, 24, 40), "blue": (28, 52, 140), "dark
 STOCKS = ("print", "spiral", "exercise", "notebook", "scratch", "legal")
 DEFORMS = ("flat", "curl", "crease", "wrinkle", "corner")
 BACKGROUNDS = ("wood", "white_desk", "cloth", "book", "stack")
-LIGHTS = ("daylight", "lamp", "shadow", "flash")
+LIGHTS = ("daylight", "lamp", "shadow", "flash", "classroom", "warm_desk")
 
 
 def ink_rgb(ink, spec=None, kind="gel", default="gel"):
@@ -70,7 +70,7 @@ def random_scene(rng, stock=None):
     return {"stock": stock or "print",
             "deform": DEFORMS[rng.choice(len(DEFORMS), p=[0.25, 0.3, 0.15, 0.15, 0.15])],
             "background": BACKGROUNDS[rng.integers(len(BACKGROUNDS))],
-            "light": LIGHTS[rng.choice(len(LIGHTS), p=[0.35, 0.3, 0.25, 0.1])],
+            "light": LIGHTS[rng.choice(len(LIGHTS), p=[0.30, 0.22, 0.20, 0.08, 0.10, 0.10])],
             "tilt": float(rng.uniform(0.3, 1.0)), "distortion": float(rng.uniform(0, 1)),
             "blur": float(rng.uniform(0.2, 1.0)), "noise": float(rng.uniform(0.3, 1.0)),
             "jpeg": int(rng.integers(72, 92)), "fill": float(rng.uniform(0.85, 0.95))}
@@ -117,7 +117,9 @@ def ink_layer(alpha, rng, kind, bleed=0.8):
     dens = cv2.resize(rng.uniform(0.82, 1.0, (a.shape[0] // 24 + 2, a.shape[1] // 24 + 2)).astype(np.float32),
                       (a.shape[1], a.shape[0]), interpolation=cv2.INTER_CUBIC)
     grain = 1 - 0.10 * np.clip(rng.normal(0, 1, a.shape).astype(np.float32), 0, 3)
-    return np.clip(a * dens * grain, 0, 1)
+    fibre = cv2.GaussianBlur(rng.normal(0, 1, a.shape).astype(np.float32), (0, 0), sigmaX=4.0, sigmaY=0.8)
+    absorb = np.clip(1.0 + 0.06 * fibre / (fibre.std() + 1e-6), 0.88, 1.10)
+    return np.clip(a * dens * grain * absorb, 0, 1)
 
 
 def sheet(alpha, spec, rng, ink="gel", kind="gel", stock="print", back=None, fibre=1.4, pics=None):
@@ -419,6 +421,23 @@ def lighting(kind, OH, OW, rng):
         d2 = (u - cx) ** 2 + (v - cy) ** 2
         L = 0.84 + 0.24 * np.exp(-d2 / 0.14) + 0.07 * np.exp(-d2 / 0.012)     # broad hotspot, faint glare
         tint = np.array([1.0, 1.0, 1.02], np.float32)
+    elif kind == "classroom":
+        # neutral-cool overhead fluorescent lighting with gentle dual-center falloff
+        cx1, cy1 = rng.uniform(-0.45, -0.15), rng.uniform(-0.55, -0.15)
+        cx2, cy2 = rng.uniform(0.15, 0.45), rng.uniform(-0.55, -0.15)
+        d1 = (u - cx1) ** 2 + (v - cy1) ** 2
+        d2 = (u - cx2) ** 2 + (v - cy2) ** 2
+        L = 0.88 + 0.11 * np.exp(-d1 / rng.uniform(0.35, 0.65)) + 0.11 * np.exp(-d2 / rng.uniform(0.35, 0.65))
+        L = L + 0.04 * (gx * u + gy * v)
+        tint = np.array([0.96, 1.0, 1.03], np.float32)
+    elif kind == "warm_desk":
+        # warm desk-lamp gradient with subtle paper-edge contrast
+        cx = rng.choice([-1, 1]) * rng.uniform(0.25, 0.55)
+        cy = rng.uniform(-0.65, -0.25)
+        d2 = (u - cx) ** 2 + (v - cy) ** 2
+        edge = u ** 2 + v ** 2
+        L = 0.72 + 0.38 * np.exp(-d2 / rng.uniform(0.45, 0.80)) - 0.08 * edge
+        tint = np.array([1.08, 0.99, 0.82], np.float32)
     L = L * (1 - 0.30 * (u ** 2 + v ** 2) * (1.5 if kind == "flash" else 1.0))    # lens vignette
     return L[..., None] * tint
 

@@ -32,7 +32,7 @@ FIG_PRE = r"""\usepackage{tikz}
 \usepackage{chemfig}
 \setchemfig{double bond sep=4.5pt}
 \usepackage{tikz-cd}
-\usetikzlibrary{arrows.meta,calc,angles,quotes,decorations.pathreplacing,positioning,shapes}
+\usetikzlibrary{arrows.meta,calc,angles,quotes,decorations.pathreplacing,decorations.markings,positioning,shapes,patterns,intersections,automata,trees,backgrounds}
 """
 CACHE = "data/p8/fig_cache.pkl"
 VERSION = 4          # 4: white boxes recorded as masks; 3: math with "=" in a key value is braced (l=$t=0$); 2: wider chemfig double bonds
@@ -215,8 +215,9 @@ def _unmasked(fig):
     return out
 
 
-def hand_paths(fig, k, em, rng, mode="freehand"):
+def hand_paths(fig, k, em, rng, mode="freehand", wobble=1.0):
     """the figure's paths as pen strokes in px (k px per pt), y down, origin top left"""
+    w = max(0.0, float(wobble))
     out = []
     for p in _unmasked(fig):
         P = p["pts"] * k
@@ -226,7 +227,7 @@ def hand_paths(fig, k, em, rng, mode="freehand"):
                 continue
             # arrowhead or dot: its outline in one go
             P = _resample(P, 0.03 * em)
-            out.append(P + rng.normal(0, 0.006 * em, P.shape))
+            out.append(P + rng.normal(0, 0.006 * em * w, P.shape))
             continue
         if size < 0.02 * em:
             continue
@@ -234,16 +235,16 @@ def hand_paths(fig, k, em, rng, mode="freehand"):
         for Q in pieces:
             L = np.hypot(*np.diff(Q, axis=0).T).sum()
             if mode == "ruler" and p["kind"] == "line" and len(Q) == 2:
-                a = Q[0] + rng.normal(0, 0.02 * em, 2)
-                b = Q[-1] + rng.normal(0, 0.02 * em, 2)
+                a = Q[0] + rng.normal(0, 0.02 * em * w, 2)
+                b = Q[-1] + rng.normal(0, 0.02 * em * w, 2)
                 R = _resample(np.stack([a, b]), 0.1 * em)
-                out.append(R + rng.normal(0, 0.002 * em, R.shape))
+                out.append(R + rng.normal(0, 0.002 * em * w, R.shape))
                 continue
             R = _resample(Q, 0.06 * em)
-            amp = min(0.045 * em, 0.012 * em + 0.01 * L)
+            amp = min(0.045 * em, 0.012 * em + 0.01 * L) * w
             R = _wobble(R, rng, amp, wave=max(2.5 * em, 0.6 * L))
-            R[0] += rng.normal(0, 0.02 * em, 2)       # ends a little off
-            R[-1] += rng.normal(0, 0.02 * em, 2)
+            R[0] += rng.normal(0, 0.02 * em * w, 2)       # ends a little off
+            R[-1] += rng.normal(0, 0.02 * em * w, 2)
             if p["closed"] and len(R) > 6:            # a closed curve: overshoot or a small gap
                 cut = rng.integers(-2, 3)
                 R = R[:cut] if cut < 0 else np.vstack([R, R[1:1 + cut]])
@@ -285,17 +286,19 @@ def labels(glyphs):
     return [[glyphs[i] for i in sorted(ix, key=lambda i: B[i][0])] for ix in groups.values()]
 
 
-def draw(fig, writer, em, rng, mode="freehand", max_w=None, max_h=None):
+def draw(fig, writer, em, rng, mode="freehand", max_w=None, max_h=None, wobble=None):
     """-> (strokes in px with origin top left, width, height, missing glyphs). The figure is set so
     that its 10 pt text comes out as large as the page's formulas (em = the formula em, px), shrunk
     to max_w if wider."""
+    if wobble is None:
+        wobble = float(os.environ.get("HOLOGRAPH_FIG_WOBBLE", "1.0"))
     k = GEOM * em / 10.0                  # a hand sketches smaller than print, but writes its labels at its own size
     if max_w and fig["w"] * k > max_w:
         k = max_w / fig["w"]
     if max_h and fig["h"] * k > max_h:
         k = max_h / fig["h"]
     kt = min(LABEL * em / 10.0, k / GEOM)  # the labels: near the page's size (less if the figure had to shrink a lot)
-    strokes = hand_paths(fig, k, kt * 10.0, rng, mode)
+    strokes = hand_paths(fig, k, kt * 10.0, rng, mode, wobble=wobble)
     gl = []
     for g in fig["glyphs"]:
         h = dict(g)

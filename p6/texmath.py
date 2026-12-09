@@ -47,10 +47,12 @@ PREAMBLE = r"""\documentclass[10pt]{article}
 \usepackage{siunitx}
 \usepackage{physics}
 \usepackage{unicode-math}
+\IfFileExists{cancel.sty}{\usepackage{cancel}}{}
+\IfFileExists{bm.sty}{\usepackage{bm}}{}
 \setmathfont{STIXTwoMath-Regular.otf}
 \setmainfont{STIXTwoText-Regular.otf}[BoldFont=STIXTwoText-Bold.otf,ItalicFont=STIXTwoText-Italic.otf]
 \setmathrm{STIXTwoText-Regular.otf}
-\AtBeginDocument{\def\square{\mdlgwhtsquare}}
+\AtBeginDocument{\def\square{\mdlgwhtsquare}\def\bm#1{\symbf{#1}}}
 % handwriting puts less space around = and + than print (p6.spacing: the person ~0.50 digit heights
 % around =, TeX's default 5mu gave 0.70): relations 2.5mu, binary operators 2.5mu
 \thickmuskip=2.5mu plus 2mu \medmuskip=2.5mu plus 1mu minus 1mu
@@ -177,7 +179,7 @@ def prep(latex):
 
 
 def _big_exponents(s):
-    """a long exponent with a root, fraction or slash in it (e^{-\pi\zeta/\sqrt{1-\zeta^2}}): at
+    r"""a long exponent with a root, fraction or slash in it (e^{-\pi\zeta/\sqrt{1-\zeta^2}}): at
     TeX's script size its inner parts are too small to write by hand and read; people write such an
     exponent larger. Set it at 8.5 pt (script size is 7)."""
     out, i = "", 0
@@ -204,7 +206,7 @@ def _big_exponents(s):
 
 
 def _root_room(s):
-    """a root over something with a superscript (\sqrt{1-\zeta^2}): TeX's overbar clears the script
+    r"""a root over something with a superscript (\sqrt{1-\zeta^2}): TeX's overbar clears the script
     by a hair, a hand's bar does not; give the bar room (an invisible \big| inside)"""
     out, i = "", 0
     while True:
@@ -330,7 +332,8 @@ def _font(name):
                 path = r.stdout.strip()
                 break
         if path is None:
-            raise TexError(f"font file for {name} not found")
+            _FONTS[name] = None
+            return None
         f = TTFont(path, lazy=True)
         _FONTS[name] = {"gs": f.getGlyphSet(), "order": f.getGlyphOrder(), "upm": f["head"].unitsPerEm, "b": {}}
     return _FONTS[name]
@@ -340,6 +343,8 @@ def _glyph(name, gid):
     """(glyph name, ink bounds in font units or None)"""
     from fontTools.pens.boundsPen import BoundsPen
     f = _font(name)
+    if f is None:
+        return None, None
     if gid not in f["b"]:
         gname = f["order"][gid] if gid < len(f["order"]) else None
         b = None
@@ -377,12 +382,20 @@ def page_glyphs(page, u):
         cell = (col[1] - 1, col[2] - 1) if col[0] == 1 and col[1] >= 1 and col[2] >= 1 else None
         for ch in s["chars"]:
             cp0, gid, org = ch[0], ch[1], ch[2]
-            gname, b = _glyph(fname, gid)
-            if b is None:                                    # a space
-                continue
-            k = s["size"] / _font(fname)["upm"]
-            x0, y0 = u(org[0] + b[0] * k, org[1] - b[3] * k)
-            x1, y1 = u(org[0] + b[2] * k, org[1] - b[1] * k)
+            f = _font(fname)
+            if f is None:
+                if len(ch) < 4 or ch[3][2] <= ch[3][0] or ch[3][3] <= ch[3][1]:
+                    continue
+                gname = None
+                x0, y0 = u(ch[3][0], ch[3][1])
+                x1, y1 = u(ch[3][2], ch[3][3])
+            else:
+                gname, b = _glyph(fname, gid)
+                if b is None:                                    # a space
+                    continue
+                k = s["size"] / f["upm"]
+                x0, y0 = u(org[0] + b[0] * k, org[1] - b[3] * k)
+                x1, y1 = u(org[0] + b[2] * k, org[1] - b[1] * k)
             if cp0 in (0, 0xFFFD, 0xFFFF) and gname:          # no ToUnicode entry: from the glyph name
                 from fontTools.agl import toUnicode
                 u_ = toUnicode(gname.split(".")[0])
@@ -637,7 +650,7 @@ class TexMath:
             self.prefetch([latex])
         return self.mem[k]
 
-    def layout(self, latex, em):
+    def layout(self, latex, em=PT):
         if not latex.strip():
             return [], []
         e = self.entry(latex)
@@ -669,7 +682,7 @@ def set_preamble(extra):
         _DEFAULT = TexMath(extra)
 
 
-def layout(latex, em):
+def layout(latex, em=PT):
     return default().layout(latex, em)
 
 

@@ -12,3 +12,7 @@ __pycache__/
 .venv*/
 .pytest_cache/
 .DS_Store
+# personal
+sheets/
+hw/
+holograph.toml

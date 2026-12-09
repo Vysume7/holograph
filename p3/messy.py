@@ -21,6 +21,33 @@ TIDY_LOOSE = {"off_sd": 0.03, "gap_sd": 0.05, "bar_tilt_mean": 0.0, "bar_tilt_sd
               "sup": {"scale_sd": 0.05, "raise_sd": 0.05, "gap_sd": 0.03},
               "sub": {"scale_sd": 0.05, "raise_sd": 0.05, "gap_sd": 0.03}}
 M_MAX = 3.0
+MESSY_PRESETS = {
+    "exam": (0.4, 0.4),
+    "normal": (1.0, 1.0),
+    "rushed": (1.8, 1.6),
+    "deadline": (2.5, 2.2),
+}
+
+
+def resolve_messy(val):
+    """Resolve a messy float, numeric string, or preset name to a (text_m, math_m) tuple."""
+    if isinstance(val, str):
+        key = val.strip().lower()
+        if key in MESSY_PRESETS:
+            return MESSY_PRESETS[key]
+        try:
+            m = float(key)
+        except ValueError as e:
+            raise ValueError(
+                f"unknown messy level {val!r}; expected a float or one of {', '.join(MESSY_PRESETS)}"
+            ) from e
+        return (m, m)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        m = float(val)
+        return (m, m)
+    if isinstance(val, (tuple, list)) and len(val) == 2:
+        return (float(val[0]), float(val[1]))
+    raise ValueError(f"invalid messy value: {val!r}")
 
 
 def _mix(own, tidy, m):

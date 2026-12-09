@@ -224,9 +224,14 @@ PAPER_ZH = {
     "grid5_blue": "5 mm 蓝方格", "dots5": "5 mm 点阵", "graph_mm": "毫米坐标纸", "engineering": "工程纸（绿底方格）",
     "cornell": "康奈尔笔记", "legal_yellow": "黄色法律便笺", "two_column": "两栏横线", "answer_sheet": "答题纸（带姓名学号栏）",
     "lab_report": "实验报告纸", "exercise_book": "作业本（带“第 次作业”栏）", "scratch": "草稿纸（无线）",
+    "university_hw": "高校通用作业纸", "uni_lab_grid": "方格实验报告纸",
+    "exam_paper": "大学答题纸（带密封线）", "looseleaf_b5": "活页横线本",
     "dark_ruled": "深色横线（只能出 iPad/PDF）", "dark_dots": "深色点阵（只能出 iPad/PDF）",
 }
-PAPER_ALIAS = {"grid5": "grid5_blue", "dots": "dots5", "ruled": "ruled_medium", "white": "blank_white"}
+PAPER_ALIAS = {
+    "grid5": "grid5_blue", "dots": "dots5", "ruled": "ruled_medium", "white": "blank_white",
+    "hw": "university_hw", "exam": "exam_paper", "looseleaf": "looseleaf_b5", "lab_grid": "uni_lab_grid",
+}
 
 
 def papers():

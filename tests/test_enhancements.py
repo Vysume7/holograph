@@ -1,0 +1,170 @@
+import json
+import subprocess
+import sys
+import threading
+import urllib.request
+
+import numpy as np
+
+
+def test_new_papers_and_aliases():
+    from holograph import env
+
+    env.setup()
+    names = {p for p, _, _ in env.papers()}
+    for p in ("university_hw", "uni_lab_grid", "exam_paper", "looseleaf_b5"):
+        assert p in names
+        assert env.resolve_paper(p) == p
+
+    assert env.resolve_paper("hw") == "university_hw"
+    assert env.resolve_paper("exam") == "exam_paper"
+    assert env.resolve_paper("looseleaf") == "looseleaf_b5"
+    assert env.resolve_paper("lab_grid") == "uni_lab_grid"
+
+
+def test_new_photo_lighting_presets():
+    from p9.photo import lighting
+
+    rng = np.random.default_rng(42)
+    for kind in ("classroom", "warm_desk"):
+        out = lighting(kind, 240, 180, rng)
+        assert out.shape == (240, 180, 3)
+        assert np.isfinite(out).all()
+        assert out.min() > 0.0
+
+
+def test_doc_preprocess_markdown_and_merged_table():
+    from p6 import doc
+
+    wrapped = (
+        "```markdown\n"
+        "# 题目 1\n\n"
+        "设 α ≤ β，γ ≥ 0 且 x ≠ 0。\n\n"
+        "  \\[\n"
+        "  x^2 + 1 = 2\n"
+        "  \\]\n"
+        "```"
+    )
+    cleaned = doc.preprocess_markdown(wrapped)
+    assert not cleaned.lstrip().startswith("```")
+    assert "$\\alpha$" in cleaned
+    assert "$\\le$" in cleaned
+    assert "$\\ge$" in cleaned
+    assert "$\\ne$" in cleaned
+
+    blocks, _, _ = doc.parse(wrapped, "markdown")
+    assert any(b[0] == "math" and "x^2 + 1 = 2" in b[1] for b in blocks)
+
+    # HTML table with colspan and rowspan -> parsed by pandoc into rectangular rows
+    html_tbl = (
+        "<table>"
+        "<tr><th colspan='2'>Header</th><th>C</th></tr>"
+        "<tr><td rowspan='2'>A</td><td>B1</td><td>C1</td></tr>"
+        "<tr><td>B2</td><td>C2</td></tr>"
+        "</table>"
+    )
+    ast = doc.to_ast(html_tbl, "html")
+    tbl_node = next(b for b in ast["blocks"] if b["t"] == "Table")
+    rows = doc._table(tbl_node["c"])
+    assert len(rows) == 3
+    assert all(len(r) == 3 for r in rows)
+    assert rows[0] == ["Header", "", "C"]
+    assert rows[1] == ["A", "B1", "C1"]
+    assert rows[2] == ["", "B2", "C2"]
+
+
+def test_texmath_cancel_bm_and_zero_syntax_warning():
+    r = subprocess.run(
+        [sys.executable, "-W", "error::SyntaxWarning", "-c", "import p6.texmath"],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+
+    from p6 import texmath
+
+    glyphs, rules = texmath.layout(r"\cancel{x} + \bm{v}")
+    assert len(glyphs) >= 4
+    assert isinstance(rules, list)
+
+
+def test_figure_wobble():
+    from p8 import figure
+
+    fig = figure.compile_fig(r"\begin{tikzpicture}\draw (0,0) -- (3,0);\end{tikzpicture}")
+    assert "error" not in fig
+    p_lo = figure.hand_paths(fig, 2.0, 20.0, np.random.default_rng(7), wobble=0.5)
+    p_hi = figure.hand_paths(fig, 2.0, 20.0, np.random.default_rng(7), wobble=1.5)
+    assert p_lo and p_hi
+    dev_lo = float(np.max(np.abs(p_lo[0][:, 1] - p_lo[0][0, 1])))
+    dev_hi = float(np.max(np.abs(p_hi[0][:, 1] - p_hi[0][0, 1])))
+    assert dev_hi > dev_lo
+
+
+def test_messy_presets_and_strikeout_styles():
+    from p2.page import StylePage
+    from p3.messy import MESSY_PRESETS, resolve_messy
+
+    assert set(MESSY_PRESETS) >= {"exam", "normal", "rushed", "deadline"}
+    assert resolve_messy("exam") == MESSY_PRESETS["exam"]
+    assert resolve_messy("1.25") == (1.25, 1.25)
+
+    expected_added = {"single": 1, "double": 2, "scribble": 1}
+    for style in ("single", "double", "scribble", "auto"):
+        sp = StylePage.__new__(StylePage)
+        sp.rng = np.random.RandomState(1)
+        sp.strike_style = style
+        sp.glyphs = []
+        drawn = []
+        sp.src = type(
+            "S",
+            (),
+            {
+                "g": {
+                    "cjk": {
+                        "永": [[np.array([[0.1, 0.1], [0.8, 0.8]])]],
+                        "和": [[np.array([[0.1, 0.1], [0.8, 0.8]])]],
+                    },
+                    "en": {},
+                    "own_cjk": {},
+                    "own_warp": {},
+                }
+            },
+        )()
+
+        def _place(ch, x, baseline, em, ink_w=None):
+            sp.glyphs.append({"ch": ch, "kind": "cjk", "strokes": [np.array([[10.0, 20.0], [40.0, 60.0]])]})
+            return em * 0.8
+
+        sp.place = _place
+        sp.pen = type("P", (), {"stroke": lambda self, pts, dark=1.0: drawn.append(pts)})()
+        sp.crossed_out("永", 100.0, 200.0, 50.0)
+        assert sp.glyphs[-1]["kind"] == "crossed"
+        if style in expected_added:
+            assert len(drawn) == expected_added[style]
+        else:
+            assert len(drawn) >= 1
+
+
+def test_web_server_smoke():
+    from holograph.web import make_server
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    srv = make_server("127.0.0.1", 0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+            assert "holograph" in html.lower()
+
+        with opener.open(f"http://127.0.0.1:{port}/api/options", timeout=5) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert len(data["hands"]) >= 15
+            assert len(data["papers"]) >= 30
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -21,9 +21,10 @@ Chinese characters the person never wrote are generated on demand by their fine-
 (GPU) and cached in data/p3/<name>/gen.pkl.
 """
 import argparse
+import glob
+import inspect
 import json
 import math
-import glob
 import os
 import pickle
 import random
@@ -550,6 +551,9 @@ class Doc:
         from p1.page import DPI, H, W
         self.prof, self.paper, self.seed = prof, paper, seed
         self.figure_style = "freehand"            # or "ruler": straight lines stay straight (P8)
+        self.figure_wobble = 1.0
+        self.strike_rate = 0.0
+        self.strike_style = "auto"
         self.W, self.H, self.mm = W, H, DPI / 25.4
         self.pages = []
         self.new_page()
@@ -562,6 +566,7 @@ class Doc:
             p.bottom = min(p.bottom, p.paper["bottom_mm"] * self.mm - 2 * self.mm)
         p.images = []
         p.strike_rate = getattr(self, "strike_rate", 0.0)
+        p.strike_style = getattr(self, "strike_style", "auto")
         # a template with two ruled columns (the person's own iPad paper) is written column by
         # column, as people do: left column to the bottom, then the right one, then the next page
         cols = p.paper.get("columns_mm", [])
@@ -776,8 +781,11 @@ class Doc:
         p = self.cur
         em = p.math_scale(p.em)
         avail = p.right - p.x0 - 1.0 * p.em
+        draw_kw = {}
+        if "wobble" in inspect.signature(F.draw).parameters:
+            draw_kw["wobble"] = getattr(self, "figure_wobble", 1.0)
         st, w, h, miss = F.draw(fig, p.math, em, np.random.default_rng(self.seed * 1009 + len(p.glyphs)),
-                                self.figure_style, max_w=avail, max_h=0.42 * self.H)
+                                self.figure_style, max_w=avail, max_h=0.42 * self.H, **draw_kw)
         if miss:
             print("figure labels without handwriting:", miss, flush=True)
         if p.y + h + 0.8 * p.em > p.bottom and p.glyphs:
@@ -1008,7 +1016,7 @@ def doc_formulas(blocks):
 
 def write_doc(prof, md_text, paper, seed, out, looks=("ipad",), max_pages=None, fmt="markdown", engine="tex",
               figure_style="freehand", header=None, page_numbers=False, strike_rate=0.0, pen="gel", pen_scale=1.0,
-              ink=None, scene=None, scan_mode="color", base_dir="."):
+              ink=None, scene=None, scan_mode="color", base_dir=".", strike_style="auto", figure_wobble=1.0):
     """engine "tex": the document is read by pandoc (p6.doc; fmt "markdown" or "latex") and its
     formulas are laid out by XeLaTeX (p6.texmath); "mathtext": the P5 reader and layout."""
     from PIL import ImageFilter, Image
@@ -1040,11 +1048,14 @@ def write_doc(prof, md_text, paper, seed, out, looks=("ipad",), max_pages=None, 
         doc = Doc(prof, paper, seed)
         doc.base_dir = base_dir
         doc.figure_style = figure_style
+        doc.figure_wobble = figure_wobble
         doc.on_paper = on_paper              # real paper: no pasted pictures, a note instead
         doc.lang = lang
         for p in doc.pages:
             p.strike_rate = strike_rate
+            p.strike_style = strike_style
         doc.strike_rate = strike_rate
+        doc.strike_style = strike_style
         if header:
             doc.header(header)
         doc.build(blocks, max_pages)
@@ -1119,8 +1130,12 @@ def main():
     ap.add_argument("--page-numbers", action="store_true", help="a page number at the bottom of each page")
     ap.add_argument("--strikeouts", type=float, default=0.0,
                     help="share of Chinese characters / English words written wrong first and crossed out (0 = none)")
+    ap.add_argument("--strike-style", default="auto", choices=["auto", "single", "double", "scribble"],
+                    help="strikeout drawing style: auto (mixed), single, double, or scribble")
     ap.add_argument("--figure-style", default="freehand", choices=["freehand", "ruler"],
                     help="figures: freehand, or straight lines drawn with a ruler")
+    ap.add_argument("--figure-wobble", type=float, default=1.0,
+                    help="hand wobble multiplier for freehand figures (default 1.0)")
     ap.add_argument("--engine", default="tex", choices=["tex", "mathtext"],
                     help="tex: pandoc reader + XeLaTeX formula layout (P6); mathtext: the P5 reader and layout")
     ap.add_argument("--paper", default="ruled_cream", help="a template of p1.page.PAPERS (python -m p9.papers lists them)")
@@ -1131,15 +1146,16 @@ def main():
     ap.add_argument("--stock", default=None, choices=["print", "spiral", "exercise", "notebook", "scratch", "legal"])
     ap.add_argument("--deform", default=None, choices=["flat", "curl", "crease", "wrinkle", "corner"])
     ap.add_argument("--background", default=None, choices=["wood", "white_desk", "cloth", "book", "stack"])
-    ap.add_argument("--light", default=None, choices=["daylight", "lamp", "shadow", "flash"])
+    ap.add_argument("--light", default=None, choices=["daylight", "lamp", "shadow", "flash", "classroom", "warm_desk"])
     ap.add_argument("--scan-mode", default="color", choices=["color", "gray", "bw"], help="scanapp filter")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", required=True)
     ap.add_argument("--no-calib", action="store_true")
     ap.add_argument("--pages", type=int, default=None,
                     help="at most this many pages: stop at the last whole block that fits (full last page)")
-    ap.add_argument("--messy", type=float, default=1.0,
-                    help="irregularity: 0 tidy, 1 the person's own level, 2 hurried (up to 3)")
+    from p3.messy import MESSY_PRESETS, resolve_messy
+    ap.add_argument("--messy", default="1.0",
+                    help=f"irregularity: 0 tidy, 1 own level, 2 hurried (up to 3), or preset ({', '.join(MESSY_PRESETS)})")
     ap.add_argument("--messy-text", type=float, default=None, help="text rows only (default: --messy)")
     ap.add_argument("--messy-math", type=float, default=None, help="formulas only (default: --messy)")
     a = ap.parse_args()
@@ -1148,8 +1164,12 @@ def main():
     if not a.name:
         ap.error("give --name (a person's profile) or --preset")
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
-    mt = a.messy if a.messy_text is None else a.messy_text
-    mm = a.messy if a.messy_math is None else a.messy_math
+    try:
+        base_mt, base_mm = resolve_messy(a.messy)
+    except ValueError as e:
+        ap.error(str(e))
+    mt = base_mt if a.messy_text is None else a.messy_text
+    mm = base_mm if a.messy_math is None else a.messy_math
     prof = Profile(a.name, use_calib=not a.no_calib, messy=(mt, mm))
     files, doc = write_doc(prof, open(a.md, encoding="utf-8").read(), a.paper, a.seed, a.out, a.look, a.pages,
                            fmt="latex" if a.md.endswith(".tex") else "markdown", engine=a.engine,
@@ -1158,7 +1178,8 @@ def main():
                            ink=tuple(int(v) for v in a.ink.split(",")) if a.ink and "," in a.ink else a.ink,
                            scene={k: v for k, v in (("stock", a.stock), ("deform", a.deform),
                                                     ("background", a.background), ("light", a.light)) if v},
-                           scan_mode=a.scan_mode, base_dir=os.path.dirname(os.path.abspath(a.md)))
+                           scan_mode=a.scan_mode, base_dir=os.path.dirname(os.path.abspath(a.md)),
+                           strike_style=a.strike_style, figure_wobble=a.figure_wobble)
     print(f"{len(doc.pages)} page(s):", " ".join(files))
 
 

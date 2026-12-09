@@ -35,6 +35,254 @@ FULL2HALF = {"（": "(", "）": ")", "；": ";", "！": "!", "？": "?", "％": 
 FIG_CLASSES = {"tikz", "circuitikz", "chemfig", "tikzcd", "pgfplots"}
 FIG_ENV = re.compile(r"\s*(\\begin\{(tikzpicture|circuitikz|tikzcd|axis)\}|\\chemfig\b|\\schemestart\b)")
 _MATH_ENV = re.compile(r"^\s*\\begin\{(" + "|".join(MATH_ENVS) + r")(\*?)\}")
+_BEGIN_MATH_ENV = re.compile(r"\\begin\{(" + "|".join(MATH_ENVS) + r")(\*?)\}")
+_UNICODE_MATH = {
+    "×": r"\times",
+    "÷": r"\div",
+    "≤": r"\le",
+    "≥": r"\ge",
+    "≠": r"\ne",
+    "≈": r"\approx",
+    "±": r"\pm",
+    "∞": r"\infty",
+    "→": r"\to",
+    "⇒": r"\Rightarrow",
+    "∈": r"\in",
+    "∀": r"\forall",
+    "∃": r"\exists",
+    "∑": r"\sum",
+    "∫": r"\int",
+    "√": r"\surd",
+    "π": r"\pi",
+    "α": r"\alpha",
+    "β": r"\beta",
+    "γ": r"\gamma",
+    "λ": r"\lambda",
+    "μ": r"\mu",
+    "σ": r"\sigma",
+    "θ": r"\theta",
+    "Δ": r"\Delta",
+    "Ω": r"\Omega",
+}
+
+
+def _strip_outer_md_fence(text):
+    """Strip an outer ```markdown ... ``` or ```md ... ``` fence if it wraps the entire input."""
+    lines = text.splitlines()
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    if first is None:
+        return text
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    m_open = re.match(r"^[ \t]*(`{3,})[ \t]*(?:markdown|md)[ \t]*$", lines[first], re.IGNORECASE)
+    if not m_open or last is None or last <= first:
+        return text
+    fence_len = len(m_open.group(1))
+    m_close = re.match(r"^[ \t]*(`{3,})[ \t]*$", lines[last])
+    if not m_close or len(m_close.group(1)) < fence_len:
+        return text
+    depth = 1
+    for ln in lines[first + 1:last]:
+        m_f = re.match(r"^[ \t]*(`{3,})(.*)$", ln)
+        if not m_f:
+            continue
+        fl, rest = len(m_f.group(1)), m_f.group(2).strip()
+        if not rest:
+            if depth > 1 and (fence_len == 3 or fl < fence_len):
+                depth -= 1
+            elif fl >= fence_len:
+                return text
+        elif fence_len == 3 or fl < fence_len:
+            depth += 1
+    if depth != 1:
+        return text
+    inner = "\n".join(lines[first + 1:last])
+    return inner + ("\n" if text.endswith("\n") else "")
+
+
+def _normalize_display_brackets(text):
+    """Dedent indented/spaced \\[...\\] display blocks outside fenced code so pandoc parses math."""
+    lines = text.splitlines()
+    out = []
+    i, n = 0, len(lines)
+    fence_char, fence_len = None, 0
+    while i < n:
+        ln = lines[i]
+        if fence_char is not None:
+            out.append(ln)
+            m_end = re.match(rf"^[ \t]*({re.escape(fence_char)}{{{fence_len},}})[ \t]*$", ln)
+            if m_end:
+                fence_char, fence_len = None, 0
+            i += 1
+            continue
+        m_fence = re.match(r"^[ \t]*(`{3,}|~{3,})(.*)$", ln)
+        if m_fence:
+            fence_char, fence_len = m_fence.group(1)[0], len(m_fence.group(1))
+            out.append(ln)
+            i += 1
+            continue
+        m_open = re.match(r"^[ \t]*\\\[(.*)$", ln)
+        if m_open:
+            if re.search(r"(?<!\\)(?:\\\\)*\\\]", m_open.group(1)):
+                if re.match(r"^[ \t]*\\\[.*(?<!\\)(?:\\\\)*\\\][ \t]*$", ln):
+                    out.append(ln.strip(" \t"))
+                else:
+                    out.append(ln.lstrip(" \t"))
+                i += 1
+                continue
+            j = i + 1
+            found = -1
+            while j < n:
+                if re.match(r"^[ \t]*(`{3,}|~{3,})", lines[j]):
+                    break
+                if re.search(r"(?<!\\)(?:\\\\)*\\\]", lines[j]):
+                    found = j
+                    break
+                j += 1
+            if found != -1:
+                block = lines[i:found + 1]
+                out.append(block[0].strip(" \t") if block[0].strip(" \t") == r"\[" else block[0].lstrip(" \t").rstrip(" \t"))
+                inner = [b for b in block[1:-1] if b.strip()]
+                if inner:
+                    indents = [len(b) - len(b.lstrip(" \t")) for b in inner]
+                    cut = min(indents)
+                    for b in inner:
+                        out.append(b[cut:].rstrip(" \t"))
+                end_ln = block[-1].strip(" \t") if block[-1].strip(" \t") == r"\]" else block[-1].lstrip(" \t").rstrip(" \t")
+                out.append(end_ln)
+                i = found + 1
+                continue
+        out.append(ln)
+        i += 1
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
+def _find_unescaped(text, token, start, stop_on_blank=False):
+    i, n = start, len(text)
+    while i < n:
+        if stop_on_blank and text[i] == "\n":
+            m_blank = re.match(r"\n[ \t]*\n", text[i:])
+            if m_blank:
+                return -1
+        if text.startswith(token, i):
+            return i
+        if text[i] == "\\":
+            i += 2
+            continue
+        i += 1
+    return -1
+
+
+def _unicode_math_to_latex(text):
+    """Convert stray Unicode math symbols outside code and math spans to inline LaTeX math."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        if i == 0 or text[i - 1] == "\n":
+            m_fence = re.match(r"[ \t]*(`{3,}|~{3,})[^\n]*", text[i:])
+            if m_fence:
+                fstr = m_fence.group(1)
+                fch, flen = fstr[0], len(fstr)
+                pos = i + m_fence.end()
+                m_close = re.search(rf"\n[ \t]*{re.escape(fch)}{{{flen},}}[ \t]*(?=\n|$)", text[pos:])
+                end = pos + m_close.end() if m_close else n
+                out.append(text[i:end])
+                i = end
+                continue
+        if text[i] == "`":
+            m_ticks = re.match(r"`+", text[i:])
+            ticks = m_ticks.group(0)
+            tlen = len(ticks)
+            j = i + tlen
+            end = -1
+            while j < n:
+                if text[j] == "\n" and re.match(r"\n[ \t]*\n", text[j:]):
+                    break
+                if text[j] == "`":
+                    m_end = re.match(r"`+", text[j:])
+                    if len(m_end.group(0)) == tlen:
+                        end = j + tlen
+                        break
+                    j += len(m_end.group(0))
+                    continue
+                j += 1
+            if end != -1:
+                out.append(text[i:end])
+                i = end
+            else:
+                out.append(ticks)
+                i += tlen
+            continue
+        if text[i] == "\\":
+            if text.startswith(r"\(", i):
+                k = _find_unescaped(text, r"\)", i + 2)
+                if k != -1:
+                    out.append(text[i:k + 2])
+                    i = k + 2
+                    continue
+            elif text.startswith(r"\[", i):
+                k = _find_unescaped(text, r"\]", i + 2)
+                if k != -1:
+                    out.append(text[i:k + 2])
+                    i = k + 2
+                    continue
+            elif (m_env := _BEGIN_MATH_ENV.match(text, i)):
+                end_tok = f"\\end{{{m_env.group(1)}{m_env.group(2)}}}"
+                k = text.find(end_tok, m_env.end())
+                if k != -1:
+                    out.append(text[i:k + len(end_tok)])
+                    i = k + len(end_tok)
+                    continue
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if text[i] == "$":
+            if text.startswith("$$", i):
+                k = _find_unescaped(text, "$$", i + 2)
+                if k != -1:
+                    out.append(text[i:k + 2])
+                    i = k + 2
+                    continue
+                out.append("$$")
+                i += 2
+                continue
+            if i + 1 < n and not text[i + 1].isspace():
+                j = i + 1
+                end = -1
+                while j < n:
+                    if text[j] == "\n" and re.match(r"\n[ \t]*\n", text[j:]):
+                        break
+                    if text[j] == "\\":
+                        j += 2
+                        continue
+                    if text[j] == "$":
+                        if not text[j - 1].isspace() and not text.startswith("$$", j):
+                            end = j + 1
+                            break
+                        break
+                    j += 1
+                if end != -1:
+                    out.append(text[i:end])
+                    i = end
+                    continue
+            out.append("$")
+            i += 1
+            continue
+        cmd = _UNICODE_MATH.get(text[i])
+        if cmd is not None:
+            trail = " " if (i + 1 < n and text[i + 1].isdigit()) else ""
+            out.append(f"${cmd}${trail}")
+            i += 1
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def preprocess_markdown(text):
+    """Normalize LLM/markdown quirks (outer md fences, indented \\[...\\], stray Unicode math)."""
+    text = _strip_outer_md_fence(text)
+    text = _normalize_display_brackets(text)
+    return _unicode_math_to_latex(text)
 
 
 def pandoc_bin():
@@ -164,15 +412,43 @@ def _cell(blocks):
     return " ".join(inl(b["c"]) for b in blocks if b["t"] in ("Para", "Plain")).replace("\0D", "$").replace("\0E", "$")
 
 
+def _expand_section(raw_rows, ncols):
+    grid = []
+    for r_idx, r in enumerate(raw_rows):
+        while len(grid) <= r_idx:
+            grid.append([None] * ncols)
+        col = 0
+        for cell in r[1]:
+            while col < len(grid[r_idx]) and grid[r_idx][col] is not None:
+                col += 1
+            rs = min(max(1, int(cell[2])), len(raw_rows) - r_idx)
+            cs = max(1, int(cell[3]))
+            txt = _cell(cell[4])
+            for dr in range(rs):
+                rr = r_idx + dr
+                while len(grid) <= rr:
+                    grid.append([None] * ncols)
+                need = col + cs
+                if len(grid[rr]) < need:
+                    grid[rr].extend([None] * (need - len(grid[rr])))
+                for dc in range(cs):
+                    cc = col + dc
+                    if grid[rr][cc] is None:
+                        grid[rr][cc] = txt if (dr == 0 and dc == 0) else ""
+            col += cs
+    return [["" if v is None else v for v in row] for row in grid]
+
+
 def _table(c):
+    ncols = len(c[2])
     head, bodies = c[3], c[4]
-    rows = []
-    for r in head[1]:
-        rows.append([_cell(cell[4]) for cell in r[1]])
+    rows = _expand_section(head[1], ncols)
     for b in bodies:
-        for r in b[2] + b[3]:
-            rows.append([_cell(cell[4]) for cell in r[1]])
-    return rows
+        rows.extend(_expand_section(b[2] + b[3], ncols))
+    if not rows:
+        return rows
+    width = max(ncols, max(len(r) for r in rows))
+    return [r + [""] * (width - len(r)) for r in rows]
 
 
 def blocks_of(bs, lvl=0, warn=None):
@@ -272,6 +548,8 @@ def usepackages(meta):
 def parse(text, fmt="markdown"):
     """-> (blocks, preamble_extra, warnings)"""
     warn = []
+    if fmt == "markdown":
+        text = preprocess_markdown(text)
     ast = to_ast(text, MD_FORMAT if fmt == "markdown" else "latex")
     blocks = []
     title = ast["meta"].get("title")
