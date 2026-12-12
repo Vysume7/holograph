@@ -13,6 +13,7 @@ Output data/p2/gen.pkl: {user: {"cjk": {ch: [strokes, ...]}, "en": {ch: [strokes
   python -m p2.generate
 """
 import argparse
+import inspect
 import os
 import pickle
 import sys
@@ -41,13 +42,84 @@ def load_sdt(cfg_file, ckpt):
     return m.cuda().eval()
 
 
+def _sample_gmm(gmm_pred, temp):
+    """Sample next (dx, dy, p1, p2, p3) step from SDT's 123-dim MDN prediction."""
+    z = gmm_pred.reshape(-1, 123)
+    z_pen_logits = z[:, 0:3]
+    z_pi, z_mu1, z_mu2, z_sigma1, z_sigma2, z_corr = torch.split(z[:, 3:], 20, 1)
+    bsz = z.shape[0]
+    ar = torch.arange(bsz, device=z.device)
+    if temp is None or temp <= 0:
+        pi = torch.softmax(z_pi, dim=-1)
+        idx = torch.argmax(pi, dim=-1)
+        dx = z_mu1[ar, idx]
+        dy = z_mu2[ar, idx]
+        pen_idx = torch.argmax(z_pen_logits, dim=-1)
+        pen_state = torch.nn.functional.one_hot(pen_idx, num_classes=3).to(z)
+        return torch.cat([dx.unsqueeze(1), dy.unsqueeze(1), pen_state], dim=-1)
+
+    pi = torch.softmax(z_pi / temp, dim=-1)
+    idx = torch.multinomial(pi, 1).squeeze(-1)
+    m1 = z_mu1[ar, idx]
+    m2 = z_mu2[ar, idx]
+    scale = float(temp) ** 0.5
+    s1 = torch.minimum(torch.exp(z_sigma1[ar, idx]), z.new_tensor(500.0)) * scale
+    s2 = torch.minimum(torch.exp(z_sigma2[ar, idx]), z.new_tensor(500.0)) * scale
+    rho = torch.tanh(z_corr[ar, idx]).clamp(-0.999, 0.999)
+    e1 = torch.randn_like(m1)
+    e2 = torch.randn_like(m2)
+    dx = m1 + s1 * e1
+    dy = m2 + s2 * (rho * e1 + torch.sqrt(1.0 - rho * rho) * e2)
+    pen_idx = torch.multinomial(torch.softmax(z_pen_logits / temp, dim=-1), 1).squeeze(-1)
+    pen_state = torch.nn.functional.one_hot(pen_idx, num_classes=3).to(z)
+    return torch.cat([dx.unsqueeze(1), dy.unsqueeze(1), pen_state], dim=-1)
+
+
+def _sdt_inference(model, style_imgs, char_img, max_len, temp):
+    """Temperature-aware decoding loop compatible with stock dailenson/SDT."""
+    sys.path.insert(0, SDT)
+    from einops import rearrange
+    from models.model import generate_square_subsequent_mask
+
+    batch_size, num_imgs, in_planes, h, w = style_imgs.shape
+    style_flat = style_imgs.view(-1, in_planes, h, w)
+    style_embe = model.Feat_Encoder(style_flat)
+    feat_st = style_embe.reshape(batch_size * num_imgs, 512, -1).permute(2, 0, 1)
+    feat_st_enc = model.add_position(feat_st)
+    memory = model.base_encoder(feat_st_enc)
+    memory_writer = rearrange(model.writer_head(memory), "t (b n) c -> (t n) b c", b=batch_size)
+    memory_glyph = rearrange(model.glyph_head(memory), "t (b n) c -> (t n) b c", b=batch_size)
+
+    char_emb = torch.mean(model.content_encoder(char_img), 0)
+    src_tensor = torch.zeros(max_len + 1, batch_size, 512, dtype=char_emb.dtype, device=char_emb.device)
+    pred_sequence = torch.zeros(max_len, batch_size, 5, dtype=char_emb.dtype, device=char_emb.device)
+    src_tensor[0] = char_emb
+    tgt_mask = generate_square_subsequent_mask(sz=max_len + 1).to(char_emb)
+    for i in range(max_len):
+        src_tensor[i] = model.add_position(src_tensor[i], step=i)
+        wri_hs = model.wri_decoder(src_tensor, memory_writer, tgt_mask=tgt_mask)
+        hs = model.gly_decoder(wri_hs[-1], memory_glyph, tgt_mask=tgt_mask)
+        gmm_pred = model.EmbtoSeq(hs[-1][i])
+        pred_sequence[i] = _sample_gmm(gmm_pred, temp)
+        pen_state = pred_sequence[i, :, 2:]
+        src_tensor[i + 1] = model.SeqtoEmb(pred_sequence[i])
+        if int(pen_state[:, -1].sum().item()) == batch_size:
+            break
+    return pred_sequence.transpose(0, 1)
+
+
 @torch.no_grad()
 def run(model, style, content, chars, temp, max_len, seed):
     """style (15, 64, 64) uint8 -> {char: strokes}"""
+    if not chars:
+        return {}
     s = torch.tensor(style[None, :, None] / 255.0, dtype=torch.float32).cuda().repeat(len(chars), 1, 1, 1, 1)
     c = torch.tensor(np.stack([content[ch] for ch in chars])[:, None] / 255.0, dtype=torch.float32).cuda()
     torch.manual_seed(seed)
-    pred = model.inference(s, c, max_len, temp).cpu().numpy()
+    if len(inspect.signature(model.inference).parameters) >= 4:
+        pred = model.inference(s, c, max_len, temp).cpu().numpy()
+    else:
+        pred = _sdt_inference(model, s, c, max_len, temp).cpu().numpy()
     return {ch: sdt_strokes(p) for ch, p in zip(chars, pred)}
 
 

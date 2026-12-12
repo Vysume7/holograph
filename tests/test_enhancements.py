@@ -191,3 +191,27 @@ def test_merge_through_junctions_fast_and_accurate():
     dt = time.monotonic() - t0
     assert len(out) == 2000
     assert dt < 1.0, f"merge_through_junctions took {dt:.2f}s for 2000 strokes"
+
+
+def test_sdt_sample_gmm_temperature():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from p2.generate import _sample_gmm
+
+    torch.manual_seed(0)
+    logits = torch.randn(4, 123)
+    det_a = _sample_gmm(logits, temp=0.0)
+    det_b = _sample_gmm(logits, temp=0.0)
+    assert det_a.shape == (4, 5)
+    assert torch.allclose(det_a, det_b)
+    assert torch.allclose(det_a[:, 2:].sum(dim=-1), torch.ones(4))
+
+    torch.manual_seed(0)
+    samp_a = _sample_gmm(logits, temp=0.45)
+    torch.manual_seed(1)
+    samp_b = _sample_gmm(logits, temp=0.45)
+    assert samp_a.shape == (4, 5)
+    assert torch.isfinite(samp_a).all()
+    assert torch.allclose(samp_a[:, 2:].sum(dim=-1), torch.ones(4))
+    assert not torch.allclose(samp_a[:, :2], samp_b[:, :2])
