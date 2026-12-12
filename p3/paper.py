@@ -340,37 +340,79 @@ def trace(skel, min_len=3):
 def merge_through_junctions(strokes, tol=2.5):
     """Join pieces that meet end to end with nearly the same direction (a junction of thinning),
     so a crossing stroke stays one stroke."""
+    import math
+    from collections import defaultdict, deque
     import numpy as np
+
     S = [s for s in strokes]
-    changed = True
-    while changed:
-        changed = False
-        for i in range(len(S)):
-            if len(S[i]) < 3:
-                continue
-            for j in range(len(S)):
-                if i == j or len(S[j]) < 3:
+    n = len(S)
+    alive = [True] * n
+    cell = max(float(tol), 1e-6)
+    grid = defaultdict(set)
+    end_cells = [None] * n
+
+    def _cell(pt):
+        return (int(math.floor(pt[0] / cell)), int(math.floor(pt[1] / cell)))
+
+    def _register(idx):
+        if len(S[idx]) < 3:
+            end_cells[idx] = None
+            return
+        c0 = _cell(S[idx][0])
+        c1 = _cell(S[idx][-1])
+        end_cells[idx] = (c0, c1)
+        grid[c0].add(idx)
+        grid[c1].add(idx)
+
+    def _unregister(idx):
+        pair = end_cells[idx]
+        if pair is None:
+            return
+        for c in pair:
+            bucket = grid.get(c)
+            if bucket is not None:
+                bucket.discard(idx)
+        end_cells[idx] = None
+
+    for i in range(n):
+        _register(i)
+
+    queue = deque(i for i in range(n) if len(S[i]) >= 3)
+    while queue:
+        i = queue.popleft()
+        if not alive[i] or len(S[i]) < 3:
+            continue
+        merged = False
+        for _, si in ((0, S[i][::-1]), (1, S[i])):
+            cx, cy = _cell(si[-1])
+            cands = set()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    cands.update(grid.get((cx + dx, cy + dy), ()))
+            for j in sorted(cands):
+                if j == i or not alive[j] or len(S[j]) < 3:
                     continue
-                for ai, si in ((0, S[i][::-1]), (1, S[i])):
-                    for aj, sj in ((0, S[j]), (1, S[j][::-1])):
-                        if np.hypot(*(si[-1] - sj[0])) > tol:
-                            continue
-                        d1 = si[-1] - si[max(0, len(si) - 6)]
-                        d2 = sj[min(len(sj) - 1, 5)] - sj[0]
-                        n1, n2 = np.linalg.norm(d1), np.linalg.norm(d2)
-                        if n1 < 1e-6 or n2 < 1e-6 or np.dot(d1, d2) / (n1 * n2) < 0.85:
-                            continue
-                        S[i] = np.concatenate([si, sj[1:]])
-                        S.pop(j)
-                        changed = True
-                        break
-                    if changed:
-                        break
-                if changed:
+                for _, sj in ((0, S[j]), (1, S[j][::-1])):
+                    if np.hypot(*(si[-1] - sj[0])) > tol:
+                        continue
+                    d1 = si[-1] - si[max(0, len(si) - 6)]
+                    d2 = sj[min(len(sj) - 1, 5)] - sj[0]
+                    n1, n2 = np.linalg.norm(d1), np.linalg.norm(d2)
+                    if n1 < 1e-6 or n2 < 1e-6 or np.dot(d1, d2) / (n1 * n2) < 0.85:
+                        continue
+                    _unregister(i)
+                    _unregister(j)
+                    S[i] = np.concatenate([si, sj[1:]])
+                    alive[j] = False
+                    _register(i)
+                    queue.append(i)
+                    merged = True
                     break
-            if changed:
+                if merged:
+                    break
+            if merged:
                 break
-    return S
+    return [S[i] for i in range(n) if alive[i]]
 
 
 def smooth(s, step=2.0):

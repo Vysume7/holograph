@@ -168,3 +168,26 @@ def test_web_server_smoke():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_merge_through_junctions_fast_and_accurate():
+    import time
+    from p3.paper import merge_through_junctions
+
+    s1 = np.column_stack([np.linspace(0.0, 10.0, 6), np.zeros(6)])
+    s2 = np.column_stack([np.linspace(11.5, 21.5, 6), np.zeros(6)])
+    s_perp = np.column_stack([np.full(6, 10.8), np.linspace(1.0, 11.0, 6)])
+    merged = merge_through_junctions([s1, s2, s_perp], tol=2.5)
+    assert len(merged) == 2
+    lengths = sorted(len(s) for s in merged)
+    assert lengths == [6, 11]
+
+    many = [
+        np.column_stack([np.linspace(0.0, 10.0, 6) + (i % 50) * 30.0, np.full(6, (i // 50) * 30.0)])
+        for i in range(2000)
+    ]
+    t0 = time.monotonic()
+    out = merge_through_junctions(many, tol=2.5)
+    dt = time.monotonic() - t0
+    assert len(out) == 2000
+    assert dt < 1.0, f"merge_through_junctions took {dt:.2f}s for 2000 strokes"
