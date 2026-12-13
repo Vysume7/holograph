@@ -317,3 +317,55 @@ def test_finetune_get_mixture_coef_device_agnostic():
     assert len(out) == 7
     assert all(t.device.type == "cpu" and torch.isfinite(t).all() for t in out)
     assert float(out[3].max()) <= 500.0 and float(out[4].max()) <= 500.0
+
+
+def test_homework_capsule_chain_centerline():
+    from p3.homework import _capsule_chain_centerline
+
+    # 5 overlapping small circular capsules along x = 1..5 mm
+    theta = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    rings = [np.stack([x + 0.35 * np.cos(theta), 10.0 + 0.35 * np.sin(theta)], 1) for x in [1.0, 2.0, 3.0, 4.0, 5.0]]
+    # add more overlap by spacing 0.5mm apart
+    rings = [np.stack([x + 0.35 * np.cos(theta), 10.0 + 0.35 * np.sin(theta)], 1) for x in [1.0, 1.5, 2.0, 2.5, 3.0]]
+    cl = _capsule_chain_centerline(rings)
+    assert cl is not None
+    assert cl[0, 0] < cl[-1, 0]
+    assert np.hypot(*(cl[-1] - cl[0])) >= 2.0
+    # Disjoint rings (separate strokes far apart) must return None
+    disjoint = [rings[0], rings[0] + np.array([5.0, 0.0])]
+    assert _capsule_chain_centerline(disjoint) is None
+
+
+def test_homework_dense_grid_uses_free_rows_and_cpu_row_path():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from p3.homework import row_path, rows_of
+
+    # Synthetic page with 5.6 mm dense grid lines and 2 strokes forming 1 row (spanning grid line at 11.2 mm)
+    s1 = np.array([[10.0, 9.0], [10.0, 13.0], [13.0, 13.0]])
+    s2 = np.array([[15.0, 9.2], [15.0, 12.8]])
+    page = {"rules": [5.6 * i for i in range(1, 15)], "strokes": [s1, s2]}
+    rows = rows_of(page)
+    # Without dense-grid guard, s1 (cy=11.0) and s2 (cy=11.0) or tall strokes could split across 11.2mm
+    s3 = np.array([[18.0, 9.5], [18.0, 13.5]])  # cy=11.5 > 11.2!
+    page["strokes"] = [s1, s2, s3]
+    rows = rows_of(page)
+    assert any(len(v) == 3 for v in rows.values())
+
+    class DummyRecog(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(64 * 64, 4)
+
+        def forward(self, x):
+            assert x.device.type == "cpu"
+            out = torch.zeros((x.shape[0], 4), device=x.device)
+            out[:, 1] = 5.0
+            return out
+
+    from types import SimpleNamespace
+    cls_kind = np.array([0, 0, 1, 2])
+    kinds = ("cjk", "digit", "latin", "punct")
+    rp = row_path([s1, s2, s3], DummyRecog().eval(), cls_kind, kinds, SimpleNamespace(max_merge=4, w_geo=0.3, char_cost=1.0))
+    assert rp is not None

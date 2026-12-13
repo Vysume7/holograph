@@ -89,18 +89,20 @@ def st_harvest(P, a):
     import torch.nn.functional as F
     from bench.b1_cross import render
     from bench.b2_pot import load_recog
+    from p2.generate import best_device
     from p3.homework import harvest
     if not os.path.exists(P.chars_raw) or "extract" in a.redo:
         harvest(Namespace(pages=P.pages, out_chars=P.chars_raw, recog=a.recog, max_merge=8, w_geo=0.3, char_cost=1.0,
                           keep_p=0.6, freq="data/p3/casia_char_freq.json"))
     raw = pickle.load(open(P.chars_raw, "rb"))
-    rec, cls = load_recog(a.recog_eval)
+    dev = best_device()
+    rec, cls = load_recog(a.recog_eval, dev=dev)
     out, n_in = {}, 0
     for c, v in raw.items():
         n_in += len(v)
         if c not in cls:
             continue
-        x = torch.tensor(np.stack([render(g["strokes"]) for g in v]), device="cuda")
+        x = torch.tensor(np.stack([render(g["strokes"]) for g in v]), device=dev)
         with torch.no_grad():
             pr = torch.cat([F.softmax(rec(x[i:i + 2048]).float(), 1) for i in range(0, len(x), 2048)])
         top = pr.argmax(1).cpu().numpy()
@@ -219,9 +221,9 @@ def st_finetune(P, a):
     import copy
     import torch
     from bench.b1_cross import SDT
-    from p2.generate import ZH_CONTENT, load_sdt, run
+    from p2.generate import ZH_CONTENT, best_device, load_sdt, run
     from p3.finetune import jitter, pen_loss, sdt_step_frac, to_seq
-    dev = "cuda"
+    dev = best_device()
     u = pickle.load(open(P.kit, "rb"))
     chars = pickle.load(open(P.chars, "rb"))
     zh_content = pickle.load(open(ZH_CONTENT, "rb"))
@@ -313,7 +315,10 @@ def st_pools(P, a):
         for c, s in run(en, style, en_content, en_chars, 0.45, 120, seed=v).items():
             out["x"]["en"][c].append(s)
     del en
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        torch.mps.empty_cache()
     filter_variants(out, a.recog, keep_p=0.5, top1=True)
     rec, cls = load_recog(a.recog)
     rng = np.random.default_rng(0)

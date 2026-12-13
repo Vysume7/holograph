@@ -58,6 +58,112 @@ def build_ref_strokes(out_path: str = "data/p10/ref_strokes.json") -> dict:
     return refs
 
 
+SIMPLE_CJK = set("一二三七八九十丁厂卜人入八几儿了力乃刀又")
+
+
+def filter_harvest_chars(
+    raw_path: str = "runs/p3/my_hand_hw_chars_raw.pkl",
+    out_path: str = "runs/p3/my_hand_hw_chars_clean.pkl",
+    sheet_png: str = "runs/p3/my_hand_hw_clean_sheet.png",
+    recog_eval_path: str = "runs/b2/recog_eval.pt",
+    ref_path: str = "data/p10/ref_strokes.json",
+    max_per_char: int = 12,
+) -> dict:
+    """Filter raw harvested PDF characters via dual recognisers and stroke-count sanity."""
+    import torch
+    import torch.nn.functional as F
+    from PIL import Image, ImageDraw
+    from bench.b1_cross import render
+    from bench.b2_pot import load_recog
+    from p2.generate import ZH_CONTENT, best_device
+
+    raw = pickle.load(open(raw_path, "rb"))
+    zc = pickle.load(open(ZH_CONTENT, "rb"))
+    refs = json.load(open(ref_path, encoding="utf-8")) if os.path.exists(ref_path) else {}
+    dev = best_device()
+    rec_eval, cls_eval = load_recog(recog_eval_path, dev=dev)
+
+    candidates: dict[str, list[dict]] = {}
+    for ch, items in raw.items():
+        if not ("\u4e00" <= ch <= "\u9fff") or ch not in zc or ch not in cls_eval:
+            continue
+        need1 = 0.92 if ch in SIMPLE_CJK else 0.85
+        med_n = refs.get(ch, [0])[0]
+        lo_n = max(2, int(0.35 * med_n)) if med_n >= 4 else 1
+        hi_n = max(16, int(2.2 * med_n)) if med_n >= 4 else 30
+        cand = []
+        for g in items:
+            st = g["strokes"] if isinstance(g, dict) else g
+            p1 = float(g.get("p", 1.0)) if isinstance(g, dict) else 1.0
+            if p1 < need1 or not st or not (lo_n <= len(st) <= hi_n) or len(st) > 30:
+                continue
+            allp = np.concatenate(st)
+            if float(np.ptp(allp[:, 0])) <= 0.0 and float(np.ptp(allp[:, 1])) <= 0.0:
+                continue
+            cand.append({"strokes": st, "p": p1, "file": g.get("file", "") if isinstance(g, dict) else "", "page": g.get("page", -1) if isinstance(g, dict) else -1})
+        if cand:
+            candidates[ch] = cand
+
+    clean: dict[str, list[dict]] = {}
+    for ch, cand in sorted(candidates.items()):
+        need2 = 0.90 if ch in SIMPLE_CJK else 0.80
+        cid = cls_eval[ch]
+        imgs = np.stack([render(g["strokes"]) for g in cand])
+        probs = []
+        tops = []
+        with torch.no_grad():
+            for a in range(0, len(imgs), 512):
+                logits = rec_eval(torch.tensor(imgs[a:a + 512], device=dev)).float()
+                pr = F.softmax(logits, 1)
+                tops.append(pr.argmax(1).cpu().numpy())
+                probs.append(pr[:, cid].cpu().numpy())
+        top_arr = np.concatenate(tops)
+        prob_arr = np.concatenate(probs)
+        kept = []
+        for g, t, p2 in zip(cand, top_arr, prob_arr):
+            if int(t) == cid and float(p2) >= need2:
+                rec = dict(g)
+                rec["p2"] = float(p2)
+                rec["score"] = min(float(g["p"]), float(p2))
+                kept.append(rec)
+        if kept:
+            kept.sort(key=lambda r: -r["score"])
+            clean[ch] = kept[:max_per_char]
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "wb") as fh:
+        pickle.dump(clean, fh)
+
+    total_samples = sum(len(v) for v in clean.values())
+    print(f"Filtered harvest: {len(clean)} distinct CJK chars / {total_samples} clean samples -> {out_path}", flush=True)
+
+    # Render up to 90 distinct characters with [CASIA Template | Extracted Stroke] side by side
+    show = sorted(clean.keys(), key=lambda c: (-clean[c][0]["score"], -len(clean[c])))[:90]
+    if show:
+        cell = 64
+        cols = 6
+        tile_w = cell * 2 + 8
+        tile_h = cell + 14
+        rows_n = (len(show) + cols - 1) // cols
+        canvas = Image.new("RGB", (cols * tile_w + 10, rows_n * tile_h + 10), (255, 255, 255))
+        draw = ImageDraw.Draw(canvas)
+        for idx, ch in enumerate(show):
+            r, c = divmod(idx, cols)
+            x0, y0 = 5 + c * tile_w, 5 + r * tile_h
+            tmpl = Image.fromarray(zc[ch].astype(np.uint8))
+            mine = Image.fromarray(render(clean[ch][0]["strokes"], size=cell, width=2))
+            canvas.paste(tmpl, (x0, y0))
+            canvas.paste(mine, (x0 + cell + 2, y0))
+            draw.rectangle([x0, y0, x0 + cell - 1, y0 + cell - 1], outline=(210, 210, 210))
+            draw.rectangle([x0 + cell + 2, y0, x0 + 2 * cell + 1, y0 + cell - 1], outline=(180, 200, 230))
+            sc = clean[ch][0]["score"]
+            draw.text((x0 + 2, y0 + cell + 1), f"n={len(clean[ch])} s={sc:.2f}", fill=(60, 60, 60))
+        os.makedirs(os.path.dirname(os.path.abspath(sheet_png)), exist_ok=True)
+        canvas.save(sheet_png)
+        print(f"Wrote harvested visual sheet ({len(show)} chars) -> {sheet_png}", flush=True)
+    return {"distinct": len(clean), "samples": total_samples, "out_path": out_path, "sheet_png": sheet_png}
+
+
 def finetune_profile(
     name: str = "my_hand",
     steps: int = 600,
@@ -66,8 +172,12 @@ def finetune_profile(
     batch: int = 24,
     eval_every: int = 50,
     patience: int = 4,
+    extra_chars_path: str | None = None,
+    max_per_char: int = 6,
+    out_ckpt: str | None = None,
+    out_log: str | None = None,
 ) -> dict:
-    """Fine-tune SDT Chinese decoders on pure vector own_cjk with held-out early stopping."""
+    """Fine-tune SDT Chinese decoders on pure vector own_cjk (+ harvested PDFs) with held-out early stopping."""
     import torch
     from bench.b1_cross import SDT
     from bench.b2_consistency import reliable
@@ -80,8 +190,31 @@ def finetune_profile(
     gen = pickle.load(open(os.path.join(prof_dir, "gen.pkl"), "rb"))
     zc = pickle.load(open(ZH_CONTENT, "rb"))
 
-    train = [(c, s) for c, vs in gen.get("own_cjk", {}).items() for s in vs if c in zc and s]
     test = [(r["ch"], r["stroke_list"]) for r in kit.get("held_rows", []) if r["kind"] == "cjk" and reliable(r) and r["ch"] in zc and r["stroke_list"]]
+    held_char_set = {c for c, _ in test}
+
+    sheet_train = [(c, s) for c, vs in gen.get("own_cjk", {}).items() for s in vs if c in zc and s]
+    train = list(sheet_train)
+    extra_count = 0
+    extra_distinct = 0
+    if extra_chars_path and os.path.exists(extra_chars_path):
+        extra = pickle.load(open(extra_chars_path, "rb"))
+        for c, vs in extra.items():
+            if not ("\u4e00" <= c <= "\u9fff") or c not in zc or c in held_char_set:
+                continue
+            added = 0
+            for item in vs:
+                s = item["strokes"] if isinstance(item, dict) else item
+                if not s:
+                    continue
+                train.append((c, s))
+                extra_count += 1
+                added += 1
+                if added >= max_per_char:
+                    break
+            if added:
+                extra_distinct += 1
+
     if not test:
         test = train[: max(1, len(train) // 5)]
 
@@ -117,7 +250,8 @@ def finetune_profile(
     curve = [[0, step0_loss, step0_loss]]
     no_improve = 0
     print(
-        f"finetune ({dev}): train={len(train)} ({len({c for c, _ in train})} distinct), "
+        f"finetune ({dev}): train={len(train)} ({len({c for c, _ in train})} distinct; "
+        f"sheet={len(sheet_train)}, extra={extra_count} across {extra_distinct} chars), "
         f"test={len(test)} ({len({c for c, _ in test})} distinct), step_frac={step_frac:.4f}, step 0 test_loss={step0_loss:.4f}",
         flush=True,
     )
@@ -162,12 +296,15 @@ def finetune_profile(
                 break
 
     os.makedirs("runs/p3", exist_ok=True)
-    ft_path = f"runs/p3/{name}_sdt_ft_candidate.pt"
-    log_path = f"runs/p3/{name}_finetune_log.json"
+    ft_path = out_ckpt or f"runs/p3/{name}_sdt_ft_candidate.pt"
+    log_path = out_log or f"runs/p3/{name}_finetune_log.json"
     torch.save(best_state, ft_path)
     summary = {
         "device": str(dev),
         "n_train": len(train),
+        "n_train_distinct": len({c for c, _ in train}),
+        "n_extra": extra_count,
+        "n_extra_distinct": extra_distinct,
         "n_test": len(test),
         "step_frac": step_frac,
         "step0_test_loss": step0_loss,
@@ -292,8 +429,11 @@ def benchmark_profile(
     slant_keep: float = 0.80,
     square: float = 0.15,
     max_keep: int = 6,
+    cand_ckpt: str | None = None,
+    prev_ckpt: str | None = None,
+    out_prefix: str | None = None,
 ) -> dict:
-    """Compare v4 cached glyphs (A) vs Base+Neatest (B) vs Fine-Tuned+Neatest (C)."""
+    """Compare cached/base/previous-FT/candidate-FT glyph quality on held-out + demo chars."""
     import p10.neatest as neatest
     import torch
     from bench.b1_cross import SDT
@@ -334,45 +474,65 @@ def benchmark_profile(
         del m
         return neatest.choose(raw, rec_filter, cls_filter, keep_p=keep_p, keep=slant_keep, max_keep=max_keep, square=square)
 
-    ft_ckpt = f"runs/p3/{name}_sdt_ft_candidate.pt"
+    ft_ckpt = cand_ckpt or f"runs/p3/{name}_sdt_ft_candidate.pt"
     dict_a = {c: gen.get("cjk", {}).get(c) or gen.get("own_cjk", {}).get(c, []) for c in eval_chars}
     dict_b = generate_set(None)
+    dict_prev = generate_set(prev_ckpt) if (prev_ckpt and os.path.exists(prev_ckpt)) else {}
     dict_c = generate_set(ft_ckpt) if os.path.exists(ft_ckpt) else {}
 
+    variants_eval = [("B_base_neatest", "Base+", dict_b)]
+    if any(dict_a.values()):
+        variants_eval.insert(0, ("A_cached", "A:Cached", dict_a))
+    if dict_prev:
+        variants_eval.append(("C_ft62_neatest", "FT62+", dict_prev))
+    if dict_c:
+        variants_eval.append(("D_ft_cand_neatest", "FT_HW+", dict_c))
+
     results = {}
-    for label, d in [("A_v4_cached", dict_a), ("B_base_neatest", dict_b), ("C_ft_neatest", dict_c)]:
-        if not d:
-            continue
-        results[label] = {
+    for key, _, d in variants_eval:
+        results[key] = {
             "held": _eval_glyph_dict(d, held_chars, rec_eval, cls_eval, dev, real_held=real_held),
             "demo": _eval_glyph_dict(d, demo_chars, rec_eval, cls_eval, dev, real_held=None),
         }
 
-    print("\n=== A/B/C Benchmark Summary ===", flush=True)
-    for label, m in results.items():
+    print("\n=== Benchmark Summary ===", flush=True)
+    for key, m in results.items():
         h, dm = m["held"], m["demo"]
+        ch_str = f"{h['chamfer']:.4f}" if h["chamfer"] is not None else "n/a"
         print(
-            f"{label:15s} | held(n={h['n_chars']}): chamfer={h['chamfer']:.4f}, recog_eval={h['recog_eval_acc']*100:.1f}%, strokes={h['avg_strokes']:.2f} "
+            f"{key:18s} | held(n={h['n_chars']}): chamfer={ch_str}, recog_eval={h['recog_eval_acc']*100:.1f}%, strokes={h['avg_strokes']:.2f} "
             f"| demo(n={dm['n_chars']}): recog_eval={dm['recog_eval_acc']*100:.1f}%, strokes={dm['avg_strokes']:.2f}",
             flush=True,
         )
 
-    grid_cols = [("A:v4", dict_a), ("B:Base+", dict_b)] + ([("C:FT+", dict_c)] if dict_c else [])
-    _save_benchmark_grid(f"out/{name}_benchmark_ab.png", held_chars, demo_chars, real_held, grid_cols)
+    prefix = out_prefix or f"{name}_benchmark_ab"
+    grid_cols = [(lbl, d) for _, lbl, d in variants_eval]
+    _save_benchmark_grid(f"out/{prefix}.png", held_chars, demo_chars, real_held, grid_cols)
 
     os.makedirs("runs/p3", exist_ok=True)
-    pickle.dump({"B_base_neatest": dict_b, "C_ft_neatest": dict_c}, open(f"runs/p3/{name}_bench_variants.pkl", "wb"))
-    with open(f"runs/p3/{name}_benchmark.json", "w", encoding="utf-8") as fh:
+    pickle.dump({k: d for k, _, d in variants_eval}, open(f"runs/p3/{prefix}_variants.pkl", "wb"))
+    with open(f"runs/p3/{prefix}.json", "w", encoding="utf-8") as fh:
         json.dump(results, fh, indent=2)
     return results
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Fine-tune SDT on iPad vector Chinese glyphs and run A/B/C benchmark.")
+    ap = argparse.ArgumentParser(description="Fine-tune SDT on iPad vector Chinese glyphs and run benchmark.")
     ap.add_argument("--name", default="my_hand")
     ap.add_argument("--build-ref-strokes", action="store_true")
+    ap.add_argument("--filter-harvest", action="store_true")
+    ap.add_argument("--raw-chars", default="runs/p3/my_hand_hw_chars_raw.pkl")
+    ap.add_argument("--clean-chars", default="runs/p3/my_hand_hw_chars_clean.pkl")
+    ap.add_argument("--clean-sheet", default="runs/p3/my_hand_hw_clean_sheet.png")
     ap.add_argument("--finetune", action="store_true")
     ap.add_argument("--benchmark", action="store_true")
+    ap.add_argument("--extra-chars", default=None)
+    ap.add_argument("--max-per-char", type=int, default=6)
+    ap.add_argument("--out-ckpt", default=None)
+    ap.add_argument("--out-log", default=None)
+    ap.add_argument("--cand-ckpt", default=None)
+    ap.add_argument("--prev-ckpt", default=None)
+    ap.add_argument("--out-prefix", default=None)
     ap.add_argument("--steps", type=int, default=600)
     ap.add_argument("--lr", type=float, default=1.5e-5)
     ap.add_argument("--weight-decay", type=float, default=1e-4)
@@ -393,6 +553,13 @@ def main() -> None:
 
     if a.build_ref_strokes:
         build_ref_strokes()
+    if a.filter_harvest:
+        filter_harvest_chars(
+            raw_path=a.raw_chars,
+            out_path=a.clean_chars,
+            sheet_png=a.clean_sheet,
+            max_per_char=max(a.max_per_char, 12),
+        )
     if a.finetune:
         finetune_profile(
             name=a.name,
@@ -402,6 +569,10 @@ def main() -> None:
             batch=a.batch,
             eval_every=a.eval_every,
             patience=a.patience,
+            extra_chars_path=a.extra_chars,
+            max_per_char=a.max_per_char,
+            out_ckpt=a.out_ckpt,
+            out_log=a.out_log,
         )
     if a.benchmark:
         benchmark_profile(
@@ -412,6 +583,9 @@ def main() -> None:
             slant_keep=a.slant_keep,
             square=a.square,
             max_keep=a.max_keep,
+            cand_ckpt=a.cand_ckpt,
+            prev_ckpt=a.prev_ckpt,
+            out_prefix=a.out_prefix,
         )
 
 

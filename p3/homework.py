@@ -161,6 +161,46 @@ def raster_ink(pg, px_mm=12.0):
     return out
 
 
+def _capsule_chain_centerline(rings, tol_mm=0.25, max_ring_mm=3.5):
+    """Many iPad note apps (e.g. GoodNotes/Notability fountain pen) export each pen stroke as ONE
+    filled drawing containing an ordered chain of overlapping small capsule polygons along the pen
+    trajectory. Reconstruct the stroke centerline directly from the ordered ring centroids."""
+    if len(rings) < 2:
+        return None
+    spans = [max(float(np.ptp(r[:, 0])), float(np.ptp(r[:, 1]))) for r in rings]
+    if float(np.median(spans)) > max_ring_mm:
+        return None
+    boxes = [(float(r[:, 0].min()), float(r[:, 1].min()), float(r[:, 0].max()), float(r[:, 1].max())) for r in rings]
+    for (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) in zip(boxes[:-1], boxes[1:]):
+        if not (ax0 <= bx1 + tol_mm and bx0 <= ax1 + tol_mm and ay0 <= by1 + tol_mm and by0 <= ay1 + tol_mm):
+            return None
+    cs = np.array([r.mean(0) for r in rings], dtype=np.float64)
+    u0 = cs[0] - cs[1]
+    n0 = float(np.hypot(*u0))
+    if n0 > 1e-4:
+        u0 = u0 / n0
+        ext0 = max(0.0, float(((rings[0] - cs[0]) @ u0).max()) - 0.15)
+        p_start = cs[0] + ext0 * u0
+    else:
+        p_start = cs[0]
+    u1 = cs[-1] - cs[-2]
+    n1 = float(np.hypot(*u1))
+    if n1 > 1e-4:
+        u1 = u1 / n1
+        ext1 = max(0.0, float(((rings[-1] - cs[-1]) @ u1).max()) - 0.15)
+        p_end = cs[-1] + ext1 * u1
+    else:
+        p_end = cs[-1]
+    raw = np.vstack([p_start[None], cs, p_end[None]])
+    kept = [raw[0]]
+    for pt in raw[1:-1]:
+        if float(np.hypot(*(pt - kept[-1]))) >= 0.05:
+            kept.append(pt)
+    if float(np.hypot(*(raw[-1] - kept[-1]))) >= 0.05 or len(kept) == 1:
+        kept.append(raw[-1])
+    return np.array(kept, dtype=np.float64)
+
+
 def _extract_one(args):
     import fitz
     from p3.paper_pdf import centre_line_pairs
@@ -169,6 +209,13 @@ def _extract_one(args):
     ink, rules, lines, rule_x = page_paths(pg, with_lines=True)
     strokes = []
     for fill in ink:
+        cl = _capsule_chain_centerline(fill)
+        if cl is not None:
+            strokes.append(cl)
+            continue
+        if len(fill) == 1 and float(np.hypot(*np.ptp(fill[0], 0))) < 0.8:
+            strokes.append(fill[0].mean(0)[None])
+            continue
         for rings in split_rings(fill):
             c = centre_line_pairs(rings)
             if c:
@@ -200,7 +247,8 @@ def extract(args):
 def rows_of(page):
     """Strokes grouped by the ruled row their centre falls in (writing order kept)."""
     rules = np.array(page["rules"])
-    if len(rules) < 2:
+    sp = float(np.median(np.diff(rules))) if len(rules) >= 2 else 0.0
+    if len(rules) < 2 or sp < 6.5:
         rules = free_rows(page["strokes"])
     rows = defaultdict(list)
     for s in page["strokes"]:
@@ -281,8 +329,9 @@ def row_path(S, model, cls_kind, kinds, args):
     if not res:
         return None
     rr = res[0]
+    dev = next(model.parameters()).device
     with torch.no_grad():
-        lp = torch.cat([F.log_softmax(model(torch.from_numpy(rr["imgs"][a:a + 4096]).cuda()).float(), 1)
+        lp = torch.cat([F.log_softmax(model(torch.from_numpy(rr["imgs"][a:a + 4096]).to(dev)).float(), 1)
                         for a in range(0, len(rr["imgs"]), 4096)]).cpu().numpy()
     geo = rr["geo"]
     best = lp.argmax(1)
@@ -414,10 +463,12 @@ def style(args):
     kinds = ("cjk", "digit", "latin", "punct")
     cls_kind = np.array([kinds.index(kind_of(c)) for c in classes])
     recs, ruled = [], []
+    dev = next(model.parameters()).device
     for pi, page in enumerate(pages):
         rules = np.array(page["rules"])
         spacing = float(np.median(np.diff(rules))) if len(rules) > 2 else np.nan
-        if len(rules) < 2:                       # unruled page: rows from the ink itself
+        if len(rules) < 2 or (np.isfinite(spacing) and spacing < 6.5):   # unruled or dense square grid: rows from ink
+            spacing = np.nan
             rules = free_rows(page["strokes"])
         for r, S in sorted(rows_of(page).items()):
             if len(S) < 3 or not (0 < r < len(rules)):
@@ -428,7 +479,7 @@ def style(args):
                 continue
             rr = res[0]
             with torch.no_grad():
-                lp = torch.cat([F.log_softmax(model(torch.from_numpy(rr["imgs"][a:a + 4096]).cuda()).float(), 1)
+                lp = torch.cat([F.log_softmax(model(torch.from_numpy(rr["imgs"][a:a + 4096]).to(dev)).float(), 1)
                                 for a in range(0, len(rr["imgs"]), 4096)]).cpu().numpy()
             best = lp.argmax(1)
             geo = rr["geo"]
