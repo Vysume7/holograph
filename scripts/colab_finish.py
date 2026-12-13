@@ -50,7 +50,7 @@ def pregenerate_cjk(name: str, variants: int) -> None:
     already = len(prof.gen.get("own_cjk", {})) + len(prof.gen.get("cjk", {}))
     print(f"Target common CJK chars: {len(all_cjk)}, existing in profile: {already}", flush=True)
 
-    chunk = 300
+    chunk = 1000
     t0 = time.time()
     for i in range(0, len(all_cjk), chunk):
         batch = all_cjk[i : i + chunk]
@@ -89,7 +89,7 @@ def main() -> None:
     ap.add_argument("--pdfs", default="/content/holograph_my_hand/homework_pdfs")
     ap.add_argument("--mode", default="quality", choices=["quality", "fast"])
     ap.add_argument("--procs", type=int, default=2)
-    ap.add_argument("--pregen", type=int, default=8, help="Variants per CJK char to pre-generate (0 to skip)")
+    ap.add_argument("--pregen", type=int, default=6, help="Variants per CJK char to pre-generate (0 to skip)")
     ap.add_argument("--out-dir", default="/content")
     a = ap.parse_args()
 

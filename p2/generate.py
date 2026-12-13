@@ -13,6 +13,7 @@ Output data/p2/gen.pkl: {user: {"cjk": {ch: [strokes, ...]}, "en": {ch: [strokes
   python -m p2.generate
 """
 import argparse
+import contextlib
 import inspect
 import os
 import pickle
@@ -81,28 +82,38 @@ def _sdt_inference(model, style_imgs, char_img, max_len, temp):
     from einops import rearrange
     from models.model import generate_square_subsequent_mask
 
+    amp = (
+        torch.amp.autocast("cuda", dtype=torch.float16)
+        if style_imgs.is_cuda
+        else contextlib.nullcontext()
+    )
     batch_size, num_imgs, in_planes, h, w = style_imgs.shape
     style_flat = style_imgs.view(-1, in_planes, h, w)
-    style_embe = model.Feat_Encoder(style_flat)
-    feat_st = style_embe.reshape(batch_size * num_imgs, 512, -1).permute(2, 0, 1)
-    feat_st_enc = model.add_position(feat_st)
-    memory = model.base_encoder(feat_st_enc)
-    memory_writer = rearrange(model.writer_head(memory), "t (b n) c -> (t n) b c", b=batch_size)
-    memory_glyph = rearrange(model.glyph_head(memory), "t (b n) c -> (t n) b c", b=batch_size)
+    with amp:
+        style_embe = model.Feat_Encoder(style_flat)
+        feat_st = style_embe.reshape(batch_size * num_imgs, 512, -1).permute(2, 0, 1)
+        feat_st_enc = model.add_position(feat_st)
+        memory = model.base_encoder(feat_st_enc)
+        memory_writer = rearrange(model.writer_head(memory), "t (b n) c -> (t n) b c", b=batch_size)
+        memory_glyph = rearrange(model.glyph_head(memory), "t (b n) c -> (t n) b c", b=batch_size)
+        char_emb = torch.mean(model.content_encoder(char_img), 0).float()
 
-    char_emb = torch.mean(model.content_encoder(char_img), 0)
-    src_tensor = torch.zeros(max_len + 1, batch_size, 512, dtype=char_emb.dtype, device=char_emb.device)
-    pred_sequence = torch.zeros(max_len, batch_size, 5, dtype=char_emb.dtype, device=char_emb.device)
+    src_tensor = torch.zeros(max_len + 1, batch_size, 512, dtype=torch.float32, device=char_emb.device)
+    pred_sequence = torch.zeros(max_len, batch_size, 5, dtype=torch.float32, device=char_emb.device)
     src_tensor[0] = char_emb
-    tgt_mask = generate_square_subsequent_mask(sz=max_len + 1).to(char_emb)
+    tgt_mask = generate_square_subsequent_mask(sz=max_len + 1).to(device=char_emb.device, dtype=torch.float32)
     for i in range(max_len):
-        src_tensor[i] = model.add_position(src_tensor[i], step=i)
-        wri_hs = model.wri_decoder(src_tensor, memory_writer, tgt_mask=tgt_mask)
-        hs = model.gly_decoder(wri_hs[-1], memory_glyph, tgt_mask=tgt_mask)
-        gmm_pred = model.EmbtoSeq(hs[-1][i])
+        src_tensor[i] = model.add_position(src_tensor[i], step=i).float()
+        cur_src = src_tensor[: i + 1]
+        cur_mask = tgt_mask[: i + 1, : i + 1]
+        with amp:
+            wri_hs = model.wri_decoder(cur_src, memory_writer, tgt_mask=cur_mask)
+            hs = model.gly_decoder(wri_hs[-1], memory_glyph, tgt_mask=cur_mask)
+            gmm_pred = model.EmbtoSeq(hs[-1][i]).float()
         pred_sequence[i] = _sample_gmm(gmm_pred, temp)
         pen_state = pred_sequence[i, :, 2:]
-        src_tensor[i + 1] = model.SeqtoEmb(pred_sequence[i])
+        with amp:
+            src_tensor[i + 1] = model.SeqtoEmb(pred_sequence[i]).float()
         if int(pen_state[:, -1].sum().item()) == batch_size:
             break
     return pred_sequence.transpose(0, 1)
