@@ -452,7 +452,22 @@ class Profile:
                 for a in range(0, len(need), 64):
                     for c, s in run(m, self.kit["zh_style"], zh_content, need[a:a + 64], temp, 120, seed=v).items():
                         out["x"]["cjk"][c].append(s)
-            filter_variants(out, "runs/b2/recog.pt", keep_p=keep_p, min_keep=2, top1=True)
+            if self.tidy.get("full_strokes"):
+                from bench.b2_pot import load_recog
+                from p10.neatest import choose
+                rec, cls = load_recog("runs/b2/recog.pt", dev=dev)
+                out["x"]["cjk"] = choose(
+                    out["x"]["cjk"],
+                    rec,
+                    cls,
+                    keep_p=keep_p,
+                    keep=float(self.tidy.get("slant_keep", 0.80)),
+                    max_keep=int(self.tidy.get("max_keep", 6)),
+                    square=float(self.tidy.get("square", 0.15)),
+                )
+                del rec
+            else:
+                filter_variants(out, "runs/b2/recog.pt", keep_p=keep_p, min_keep=2, top1=True)
             self.gen["cjk"].update(out["x"]["cjk"])
             # atomic: other writers running in parallel may be reading this preset's gen.pkl
             tmp = f"{self.P.gen}.{os.getpid()}.tmp"

@@ -304,3 +304,16 @@ def test_neatest_choose_respects_model_device():
     chosen = choose({"永": [glyph, glyph]}, rec, cls, keep_p=0.9, square=0.0)
     assert "永" in chosen
     assert len(chosen["永"]) == 2
+
+
+def test_finetune_get_mixture_coef_device_agnostic():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from p3.finetune import _get_mixture_coef
+
+    preds = torch.randn(4, 123)
+    out = _get_mixture_coef(preds)
+    assert len(out) == 7
+    assert all(t.device.type == "cpu" and torch.isfinite(t).all() for t in out)
+    assert float(out[3].max()) <= 500.0 and float(out[4].max()) <= 500.0

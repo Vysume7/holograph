@@ -82,9 +82,19 @@ def sdt_step_frac(gen_cjk):
     return float(np.median(r))
 
 
+def _get_mixture_coef(z):
+    z_pen_logits = z[:, 0:3]
+    z_pi, z_mu1, z_mu2, z_sigma1, z_sigma2, z_corr = torch.split(z[:, 3:], 20, 1)
+    z_pi = torch.softmax(z_pi, -1)
+    cap = z.new_tensor(500.0)
+    z_sigma1 = torch.minimum(torch.exp(z_sigma1), cap)
+    z_sigma2 = torch.minimum(torch.exp(z_sigma2), cap)
+    z_corr = torch.tanh(z_corr)
+    return [z_pi, z_mu1, z_mu2, z_sigma1, z_sigma2, z_corr, z_pen_logits]
+
+
 def pen_loss(model, style, seqs, contents, dev):
     sys.path.insert(0, SDT)
-    from models.gmm import get_mixture_coef
     from models.loss import get_pen_loss
     B = len(seqs)
     L = max(len(s) for s in seqs) + 1
@@ -99,7 +109,7 @@ def pen_loss(model, style, seqs, contents, dev):
     imgs = style.repeat(B, 1, 1, 1, 1)
     preds, _, _ = model(imgs, coords[:, 1:-1], contents)
     gt = coords[:, 1:, :].reshape(-1, 5)
-    o = get_mixture_coef(preds.reshape(-1, 123))
+    o = _get_mixture_coef(preds.reshape(-1, 123))
     moving, state = get_pen_loss(*o, gt[:, 0:1], gt[:, 1:2], gt[:, 2:])
     return torch.sum(moving) / torch.sum(lens) + 2 * state
 
@@ -113,7 +123,8 @@ def main():
     ap.add_argument("--other", default="C010", help="another sheet user's style, as a reference")
     ap.add_argument("--n-gen", type=int, default=4)
     args = ap.parse_args()
-    dev = "cuda"
+    from p2.generate import best_device
+    dev = best_device()
     users = pickle.load(open("data/p3/users.pkl", "rb"))
     gen = pickle.load(open("data/p3/gen.pkl", "rb"))
     u = users[args.user]
