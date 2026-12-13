@@ -103,7 +103,19 @@ def _box_mm(p):
     return P[:, 0].min(), P[:, 1].min(), P[:, 0].max(), P[:, 1].max()
 
 
-def _printed(paths, blank, tol=0.35):
+def _text_boxes_mm(page):
+    """Bounding boxes of printed text spans on a blank sheet page, in sheet mm."""
+    k = PAGE_W / page.rect.width
+    out = []
+    for blk in page.get_text("rawdict").get("blocks", []):
+        for ln in blk.get("lines", []):
+            for sp in ln.get("spans", []):
+                x0, y0, x1, y1 = sp["bbox"]
+                out.append((x0 * k, y0 * k, x1 * k, y1 * k))
+    return out
+
+
+def _printed(paths, blank, blank_text=None, tol=0.35, text_tol=0.8):
     """which drawings of a filled page are the printed sheet itself. Compared in mm with a
     tolerance: apps that re-export the page (iOS Quartz) change the page size (A4 595 x 842 pt ->
     612 x 866 pt) and rewrite every path, so exact coordinates never match."""
@@ -126,6 +138,14 @@ def _printed(paths, blank, tol=0.35):
                     break
             if hit:
                 break
+        if not hit and blank_text and q[0] == "f":
+            hit = any(
+                b[0] >= tb[0] - text_tol
+                and b[1] >= tb[1] - text_tol
+                and b[2] <= tb[2] + text_tol
+                and b[3] <= tb[3] + text_tol
+                for tb in blank_text
+            )
         out.append(hit)
     return out
 
@@ -164,7 +184,7 @@ def read_pdf(pdf, sheet=None):
         sheet = sheet or sh
         if sh not in blanks:
             blanks[sh] = fitz.open(os.path.join("glyphsheet/p11", PDF_NAME[sh]))
-        printed = _printed(paths, _paths(blanks[sh][pno]))
+        printed = _printed(paths, _paths(blanks[sh][pno]), _text_boxes_mm(blanks[sh][pno]))
         ink = [p for p, pr in zip(paths, printed) if not pr]
         strokes = []
         for kd, subs, w, *_ in ink:

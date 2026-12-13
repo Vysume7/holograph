@@ -215,3 +215,44 @@ def test_sdt_sample_gmm_temperature():
     assert torch.isfinite(samp_a).all()
     assert torch.allclose(samp_a[:, 2:].sum(dim=-1), torch.ones(4))
     assert not torch.allclose(samp_a[:, :2], samp_b[:, :2])
+
+
+def test_p11_read_filters_outlined_printed_text():
+    from p11.read import _printed
+
+    # Printed template rectangle + user stroke + outlined template glyph + unprinted user fill
+    rect_path = ("f", [np.array([[10.0, 10.0], [20.0, 10.0], [20.0, 20.0], [10.0, 20.0]])], 0.0, (0.5, 0.5, 0.5), None, None)
+    outlined_text = ("f", [np.array([[30.2, 12.1], [32.0, 12.1], [32.0, 14.5], [30.2, 14.5]])], 0.0, (0.2, 0.2, 0.2), None, None)
+    stroked_ink_in_box = ("s", [np.array([[30.3, 12.2], [31.9, 14.2]])], 0.3, None, (0.1, 0.1, 0.1), None)
+    filled_user_ink = ("f", [np.array([[55.0, 55.0], [58.0, 55.0], [58.0, 58.0], [55.0, 58.0]])], 0.0, (0.1, 0.1, 0.1), None, None)
+
+    blank = [rect_path]
+    blank_text = [(30.0, 12.0, 32.5, 14.8)]
+    flags = _printed([rect_path, outlined_text, stroked_ink_in_box, filled_user_ink], blank, blank_text=blank_text)
+    assert flags == [True, True, False, False]
+
+
+def test_guarded_pool_respects_model_device():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from p3.generate import guarded_pool
+
+    class DummyRecog(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(64 * 64, 3)
+
+        def forward(self, x):
+            assert x.device == self.proj.weight.device
+            out = torch.full((x.shape[0], 3), -10.0, device=x.device)
+            out[:, 1] = 10.0
+            return out
+
+    rec = DummyRecog().eval()
+    cls = {"A": 1}
+    rng = np.random.default_rng(0)
+    glyphs = [("A", [np.array([[0.2, 0.8], [0.5, 0.2], [0.8, 0.8]]), np.array([[0.3, 0.6], [0.7, 0.6]])])]
+    pool = guarded_pool(glyphs, rec, cls, rng, n=4, tries=3)
+    assert "A" in pool
+    assert len(pool["A"]) == 4

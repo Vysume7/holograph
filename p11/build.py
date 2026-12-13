@@ -77,9 +77,9 @@ def finetune(P, train, test, steps=1500, lr=2e-5, batch=24):
     import copy
     import torch
     from bench.b1_cross import SDT
-    from p2.generate import ZH_CONTENT, load_sdt, run
+    from p2.generate import ZH_CONTENT, best_device, load_sdt, run
     from p3.finetune import jitter, pen_loss, sdt_step_frac, to_seq
-    dev = "cuda"
+    dev = best_device()
     u = pickle.load(open(P.kit, "rb"))
     zh_content = pickle.load(open(ZH_CONTENT, "rb"))
     train = [(c, s) for c, s in train if c in zh_content]
@@ -177,7 +177,8 @@ def build(a):
         for c, s in run(en, en_style, en_content, en_chars, 0.45, 120, seed=v).items():
             out["x"]["en"][c].append(s)
     del en
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     filter_variants(out, a.recog, keep_p=0.5, top1=True)
     rec, cls = load_recog(a.recog)
     own_warp = guarded_pool(list(u["kit_digits"]) + list(u["kit_letters"]), rec, cls, rng)

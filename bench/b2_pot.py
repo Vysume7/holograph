@@ -150,7 +150,10 @@ class Recog2(nn.Module):
         return self.m(1.0 - x.float()[:, None] / 255.0)
 
 
-def load_recog(path, dev="cuda"):
+def load_recog(path, dev=None):
+    if dev is None:
+        from p2.generate import best_device
+        dev = best_device()
     ck = torch.load(path, map_location=dev, weights_only=False)
     m = (Recog2 if ck.get("arch") == "resnet18" else Recog)(len(ck["classes"])).to(dev)
     m.load_state_dict(ck["model"])

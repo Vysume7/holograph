@@ -45,6 +45,7 @@ def wanted_chars(users):
 
 def guarded_pool(glyphs, rec, cls, rng, amp=0.06, n=24, tries=8, keep_p=0.5, unguarded_amp=0.04):
     """glyphs [(ch, strokes)] -> {ch: [strokes] * n per sample}"""
+    dev = next(rec.parameters()).device
     pool = {}
     for ch, st in glyphs:
         st = [np.asarray(x, np.float64) for x in st]
@@ -54,7 +55,7 @@ def guarded_pool(glyphs, rec, cls, rng, amp=0.06, n=24, tries=8, keep_p=0.5, ung
                 pool.setdefault(ch, []).append(warp(st, rng, unguarded_amp))
                 continue
             cand = [warp(st, rng, amp) for _ in range(tries)]
-            x = torch.tensor(np.stack([render(g) for g in cand])).cuda()
+            x = torch.tensor(np.stack([render(g) for g in cand]), device=dev)
             with torch.no_grad():
                 p = torch.softmax(rec(x).float(), 1)[:, c].cpu().numpy()
             ok = np.flatnonzero(p >= keep_p)
@@ -94,7 +95,8 @@ def main():
                     out[w]["cjk"][c].append(s)
         print(w, "Chinese done", flush=True)
     del zh
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     en = load_sdt("configs/English_CASIA.yml", "data/sdt_en/checkpoint-iter91999.pth")
     for w, u in users.items():
         refs = [s for _, s in u["kit_letters"]] + [s for _, s in u["kit_box_digits"]] + [s for _, s in u["kit_line_digits"]]
@@ -106,7 +108,8 @@ def main():
             for c, s in run(en, style, en_content, en_chars, args.temp, 120, seed=v).items():
                 out[w]["en"][c].append(s)
     del en
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     filter_variants(out, args.recog)
     from bench.b2_pot import load_recog
     rec, cls = load_recog(args.recog)

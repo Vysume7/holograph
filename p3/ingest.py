@@ -52,9 +52,12 @@ def arrays(sample):
     return out
 
 
-def align_line(S, text, model, cls, w_geo=0.3, max_merge=8, dev="cuda"):
+def align_line(S, text, model, cls, w_geo=0.3, max_merge=8, dev=None):
     """Recogniser-guided segmentation of one line (as bench.b2_text.align). -> rows like
     data/casia_*/chars_aligned.pkl, or [] if the line cannot be split into len(text) characters."""
+    if dev is None:
+        from p2.generate import best_device
+        dev = best_device()
     page = {"writer": "u", "page": 0, "split": "sheet", "strokes": S,
             "lines": [{"strokes": list(range(len(S))), "text": text}]}
     _, _, res = _candidates((page, max_merge))
@@ -88,10 +91,13 @@ def align_line(S, text, model, cls, w_geo=0.3, max_merge=8, dev="cuda"):
     return rows
 
 
-def build(docs, recog="runs/b2/recog.pt", dev="cuda", its=None):
+def build(docs, recog="runs/b2/recog.pt", dev=None, its=None):
     """its: the sheet's items (p3.sheet.items() format); P11 sheets (p11.sheets.items) add the parts
     up (capital letters, like en), gk (Greek, like op) and fm (formula lines, kept as they are)."""
     from bench.b2_pot import load_recog
+    if dev is None:
+        from p2.generate import best_device
+        dev = best_device()
     model, cls = load_recog(recog, dev)
     kit_zh, kit_digits, kit_letters, kit_ops, lines = [], [], [], [], {"ln": [], "ho": [], "fm": []}
     missing = []
