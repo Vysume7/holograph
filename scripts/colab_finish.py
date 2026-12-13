@@ -85,7 +85,8 @@ def prepare_clean_base_rebuild(name: str) -> None:
         print("Updated calib.json pen_px=3.2", flush=True)
 
 
-def pregenerate_cjk(name: str, variants: int, keep_p: float = 0.8) -> None:
+def pregenerate_cjk(name: str, variants: int, keep_p: float = 0.8, chunk: int = 500) -> None:
+    import torch
     from p3.write import Profile
 
     neat_path = os.path.join(ROOT, "data/p3/preset_neat/gen.pkl")
@@ -94,9 +95,8 @@ def pregenerate_cjk(name: str, variants: int, keep_p: float = 0.8) -> None:
     all_cjk = sorted(neat_gen["cjk"].keys())
     prof = Profile(name, use_calib=True)
     already = len(prof.gen.get("own_cjk", {})) + len(prof.gen.get("cjk", {}))
-    print(f"Target common CJK chars: {len(all_cjk)}, existing in profile: {already} (keep_p={keep_p})", flush=True)
+    print(f"Target common CJK chars: {len(all_cjk)}, existing in profile: {already} (keep_p={keep_p}, chunk={chunk})", flush=True)
 
-    chunk = 1000
     t0 = time.time()
     for i in range(0, len(all_cjk), chunk):
         batch = all_cjk[i : i + chunk]
@@ -105,6 +105,8 @@ def pregenerate_cjk(name: str, variants: int, keep_p: float = 0.8) -> None:
         elapsed = (time.time() - t0) / 60.0
         extra = f" | skipped_no_content={len(missing)}" if missing else ""
         print(f"pregen: {done}/{len(all_cjk)} ({elapsed:.1f} min){extra}", flush=True)
+        if getattr(torch, "mps", None) and torch.mps.is_available():
+            torch.mps.empty_cache()
 
 
 def print_quality_stats(name: str) -> None:
@@ -147,6 +149,7 @@ def main() -> None:
     ap.add_argument("--procs", type=int, default=2)
     ap.add_argument("--pregen", type=int, default=6, help="Variants per CJK char to pre-generate (0 to skip)")
     ap.add_argument("--keep-p", type=float, default=0.85, help="Recognizer confidence threshold for pregen CJK")
+    ap.add_argument("--chunk", type=int, default=500, help="Chunk size between atomic gen.pkl saves")
     ap.add_argument("--rebuild-cjk-base", action="store_true", help="Drop sdt_ft.pt & raster own_cjk, regenerate CJK cleanly from base SDT")
     ap.add_argument("--archive-suffix", default="", help="Optional suffix before .tar.gz (e.g. _v2)")
     ap.add_argument("--out-dir", default="/content")
@@ -179,7 +182,7 @@ def main() -> None:
         run_stream([sys.executable, "-u", "-m", "p3.calibrate", "--name", a.name])
 
     if a.pregen > 0:
-        pregenerate_cjk(a.name, a.pregen, keep_p=a.keep_p)
+        pregenerate_cjk(a.name, a.pregen, keep_p=a.keep_p, chunk=a.chunk)
     print_quality_stats(a.name)
     package_profile(a.name, a.out_dir, archive_suffix=a.archive_suffix)
 

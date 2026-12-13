@@ -181,30 +181,144 @@ def fuse_profile(
     return summary
 
 
+def polish_profile(
+    name: str = "my_hand",
+    pen_px: float = 3.4,
+    clear_cjk: bool = False,
+) -> dict:
+    """Clean up noisy scan calibration and enable tidy layout + sharper SDT settings."""
+    import copy
+    from p11.build import _digit_shape
+    from p3.calibrate import PRIOR_IRREG, PRIOR_LOOSE
+
+    prof_dir = os.path.join(ROOT, "data/p3", name)
+    if not os.path.isdir(prof_dir):
+        raise FileNotFoundError(f"Profile directory not found: {prof_dir}")
+
+    kit_path = os.path.join(prof_dir, "kit.pkl")
+    gen_path = os.path.join(prof_dir, "gen.pkl")
+    calib_path = os.path.join(prof_dir, "calib.json")
+
+    with open(kit_path, "rb") as fh:
+        kit = pickle.load(fh)
+    with open(gen_path, "rb") as fh:
+        gen = pickle.load(fh)
+
+    if os.path.exists(calib_path):
+        with open(calib_path, encoding="utf-8") as fh:
+            calib = json.load(fh)
+    else:
+        calib = {"irreg": copy.deepcopy(PRIOR_IRREG)}
+
+    calib["loose"] = copy.deepcopy(PRIOR_LOOSE)
+    calib.setdefault("irreg", copy.deepcopy(PRIOR_IRREG))
+    calib["pen_px"] = float(pen_px)
+
+    sl_d, asp_d = _digit_shape(kit.get("kit_box_digits") or kit.get("kit_digits") or [])
+    if not np.isfinite(sl_d):
+        sl_d = 6.0
+    if not np.isfinite(asp_d):
+        asp_d = -0.60
+
+    sl_c, asp_c = _digit_shape(kit.get("kit_zh") or [])
+    if not np.isfinite(sl_c):
+        sl_c = 3.5
+    if not np.isfinite(asp_c):
+        asp_c = -0.05
+
+    style = dict(kit.get("style", {}))
+    style.update(
+        {
+            "slant_cjk": float(sl_c),
+            "aspect_cjk": float(asp_c),
+            "gap_cjk": 0.17,
+            "slant_digit": float(sl_d),
+            "aspect_digit": float(asp_d),
+            "rel_h_digit": 0.72,
+            "gap_digit": 0.14,
+            "base_off_digit": -0.08,
+            "steady": 0.65,
+        }
+    )
+    kit["style"] = style
+    kit["preset"] = {
+        "name": name,
+        "zh": "我的手写",
+        "tidy": {
+            "messy": 0.45,
+            "cjk_even": 1.0,
+            "keep_p": 0.90,
+            "variants": 8,
+            "temp": 0.35,
+        },
+    }
+    kit["paper"] = {
+        "hc_over_spacing": 0.62,
+        "spacing_mm": 8.0,
+        "hc_mm": 4.96,
+        "bottom_above_rule": 0.08,
+        "start_offset_mm": 2.0,
+        "n_rows": kit.get("paper", {}).get("n_rows", 0),
+    }
+
+    sdt_path = os.path.join(prof_dir, "sdt_ft.pt")
+    if clear_cjk:
+        if os.path.exists(sdt_path):
+            os.remove(sdt_path)
+            print(f"Removed {sdt_path}", flush=True)
+        gen["cjk"] = {}
+
+    with open(kit_path, "wb") as fh:
+        pickle.dump(kit, fh)
+    with open(gen_path, "wb") as fh:
+        pickle.dump(gen, fh)
+    with open(calib_path, "w", encoding="utf-8") as fh:
+        json.dump(calib, fh, indent=1)
+
+    res = {
+        "pen_px": calib["pen_px"],
+        "style": {k: round(style[k], 3) for k in ("slant_cjk", "aspect_cjk", "slant_digit", "aspect_digit", "steady")},
+        "tidy": kit["preset"]["tidy"],
+        "cjk_count": len(gen.get("cjk", {})),
+    }
+    print(f"{name}: polished -> pen_px={res['pen_px']}, style={res['style']}, tidy={res['tidy']}, cjk={res['cjk_count']}", flush=True)
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fuse filled P11 sheet export into an existing Holograph profile.")
-    ap.add_argument("--export", required=True, help="Path to data/p11/export/<sheet_name>")
+    ap.add_argument("--export", default=None, help="Path to data/p11/export/<sheet_name>")
     ap.add_argument("--name", default="my_hand", help="Target profile name under data/p3/")
     ap.add_argument("--recog", default="runs/b2/recog.pt", help="Character recogniser checkpoint")
     ap.add_argument("--backup-dir", default=None, help="Backup folder (defaults to data/p3/<name>_v1_backup)")
     ap.add_argument("--clear-cjk", action="store_true", help="Drop sdt_ft.pt and clear old gen['cjk']")
-    ap.add_argument("--pen-px", type=float, default=3.2, help="Pen width to record in calib.json")
+    ap.add_argument("--pen-px", type=float, default=None, help="Pen width in calib.json (default 3.4 with polish, 3.2 otherwise)")
     ap.add_argument("--check-png", default=None, help="Optional verification PNG from p3.ingest.check_sheet")
+    ap.add_argument("--polish", action="store_true", help="Also apply layout/calibration polish after fusing")
+    ap.add_argument("--polish-only", action="store_true", help="Only polish an existing profile without re-reading an export")
     a = ap.parse_args()
 
     os.chdir(ROOT)
     if ROOT not in sys.path:
         sys.path.insert(0, ROOT)
 
-    fuse_profile(
-        export_dir=a.export,
-        name=a.name,
-        recog=a.recog,
-        backup_dir=a.backup_dir,
-        clear_cjk=a.clear_cjk,
-        pen_px=a.pen_px,
-        check_png=a.check_png,
-    )
+    if not a.polish_only and not a.export:
+        ap.error("--export is required unless --polish-only is specified")
+
+    pen_px = a.pen_px if a.pen_px is not None else (3.4 if (a.polish or a.polish_only) else 3.2)
+
+    if not a.polish_only:
+        fuse_profile(
+            export_dir=a.export,
+            name=a.name,
+            recog=a.recog,
+            backup_dir=a.backup_dir,
+            clear_cjk=a.clear_cjk,
+            pen_px=pen_px,
+            check_png=a.check_png,
+        )
+    if a.polish or a.polish_only:
+        polish_profile(name=a.name, pen_px=pen_px, clear_cjk=a.clear_cjk and a.polish_only)
 
 
 if __name__ == "__main__":

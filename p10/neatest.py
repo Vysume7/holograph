@@ -116,13 +116,14 @@ def choose(cjk, rec, cls, keep_p=KEEP_P, keep=SLANT_KEEP, max_keep=MAX_KEEP, squ
     best), surest first."""
     import torch
     from bench.b1_cross import render
+    dev = next(rec.parameters()).device
     out = {}
     for ch, vs in cjk.items():
         vs = [v for v in vs if v]
         if not vs or ch not in cls:
             out[ch] = vs[:2]
             continue
-        x = torch.tensor(np.stack([render(v) for v in vs])).cuda()
+        x = torch.tensor(np.stack([render(v) for v in vs]), device=dev)
         with torch.no_grad():
             P = torch.softmax(rec(x).float(), 1)
         p = P[:, cls[ch]].cpu().numpy()

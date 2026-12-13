@@ -125,12 +125,13 @@ _gpu = None
 
 
 def gpu_ok():
-    """有没有能用的 CUDA GPU（没装 torch 也算没有）"""
+    """有没有能用的 GPU（CUDA 或 Apple Silicon MPS；没装 torch 也算没有）"""
     global _gpu
     if _gpu is None:
         try:
             import torch
-            _gpu = bool(torch.cuda.is_available())
+            mps = getattr(torch.backends, "mps", None)
+            _gpu = bool(torch.cuda.is_available() or (mps is not None and mps.is_available()))
         except Exception:
             _gpu = False
     return _gpu
@@ -138,7 +139,7 @@ def gpu_ok():
 
 def need_gpu(what):
     if not gpu_ok():
-        raise UserError(f"{what}需要 NVIDIA GPU 和 CUDA 版的 PyTorch，这台机器上没有可用的 GPU。",
+        raise UserError(f"{what}需要 NVIDIA GPU (CUDA) 或 Apple Silicon (MPS) 版本的 PyTorch，这台机器上没有可用的 GPU。",
                         "没有 GPU 也能用预设字迹写作业（holograph hands 列出预设）；"
                         "建自己的字迹请在有 GPU 的机器上运行。")
 

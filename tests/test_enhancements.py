@@ -256,3 +256,51 @@ def test_guarded_pool_respects_model_device():
     pool = guarded_pool(glyphs, rec, cls, rng, n=4, tries=3)
     assert "A" in pool
     assert len(pool["A"]) == 4
+
+
+def test_env_gpu_ok_supports_mps_and_cuda(monkeypatch):
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from holograph import env
+
+    old_cached = env._gpu
+    try:
+        env._gpu = None
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None:
+            monkeypatch.setattr(mps, "is_available", lambda: True)
+            assert env.gpu_ok() is True
+            env._gpu = None
+            monkeypatch.setattr(mps, "is_available", lambda: False)
+            assert env.gpu_ok() is False
+        else:
+            assert env.gpu_ok() is False
+    finally:
+        env._gpu = old_cached
+
+
+def test_neatest_choose_respects_model_device():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from p10.neatest import choose
+
+    class DummyRecog(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(64 * 64, 3)
+
+        def forward(self, x):
+            assert x.device == self.proj.weight.device
+            out = torch.full((x.shape[0], 3), -10.0, device=x.device)
+            out[:, 1] = 10.0
+            return out
+
+    rec = DummyRecog().eval()
+    cls = {"永": 1}
+    glyph = [np.array([[0.2, 0.2], [0.8, 0.2]]), np.array([[0.5, 0.2], [0.5, 0.8]])]
+    chosen = choose({"永": [glyph, glyph]}, rec, cls, keep_p=0.9, square=0.0)
+    assert "永" in chosen
+    assert len(chosen["永"]) == 2

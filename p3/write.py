@@ -419,6 +419,7 @@ class Profile:
         clearer ones are kept (p5 log 5h)."""
         keep_p = max(keep_p, self.tidy.get("keep_p", 0.0))
         variants = max(variants, self.tidy.get("variants", 0))
+        temp = float(self.tidy.get("temp", 0.45))
         need = sorted(c for c in chars if is_cjk(c) and c not in self.gen["own_cjk"] and (redo or not self.gen["cjk"].get(c)))
         if not need:
             return []
@@ -449,7 +450,7 @@ class Profile:
             out = {"x": {"cjk": {c: [] for c in need}, "en": {}}}
             for v in range(variants):
                 for a in range(0, len(need), 64):
-                    for c, s in run(m, self.kit["zh_style"], zh_content, need[a:a + 64], 0.45, 120, seed=v).items():
+                    for c, s in run(m, self.kit["zh_style"], zh_content, need[a:a + 64], temp, 120, seed=v).items():
                         out["x"]["cjk"][c].append(s)
             filter_variants(out, "runs/b2/recog.pt", keep_p=keep_p, min_keep=2, top1=True)
             self.gen["cjk"].update(out["x"]["cjk"])
