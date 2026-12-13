@@ -50,20 +50,20 @@ def _sample_gmm(gmm_pred, temp):
     z_pi, z_mu1, z_mu2, z_sigma1, z_sigma2, z_corr = torch.split(z[:, 3:], 20, 1)
     bsz = z.shape[0]
     ar = torch.arange(bsz, device=z.device)
+    pen_idx = torch.argmax(z_pen_logits, dim=-1)
+    pen_state = torch.nn.functional.one_hot(pen_idx, num_classes=3).to(z)
     if temp is None or temp <= 0:
         pi = torch.softmax(z_pi, dim=-1)
         idx = torch.argmax(pi, dim=-1)
         dx = z_mu1[ar, idx]
         dy = z_mu2[ar, idx]
-        pen_idx = torch.argmax(z_pen_logits, dim=-1)
-        pen_state = torch.nn.functional.one_hot(pen_idx, num_classes=3).to(z)
         return torch.cat([dx.unsqueeze(1), dy.unsqueeze(1), pen_state], dim=-1)
 
     pi = torch.softmax(z_pi / temp, dim=-1)
     idx = torch.multinomial(pi, 1).squeeze(-1)
     m1 = z_mu1[ar, idx]
     m2 = z_mu2[ar, idx]
-    scale = float(temp) ** 0.5
+    scale = float(temp)
     s1 = torch.minimum(torch.exp(z_sigma1[ar, idx]), z.new_tensor(500.0)) * scale
     s2 = torch.minimum(torch.exp(z_sigma2[ar, idx]), z.new_tensor(500.0)) * scale
     rho = torch.tanh(z_corr[ar, idx]).clamp(-0.999, 0.999)
@@ -71,8 +71,6 @@ def _sample_gmm(gmm_pred, temp):
     e2 = torch.randn_like(m2)
     dx = m1 + s1 * e1
     dy = m2 + s2 * (rho * e1 + torch.sqrt(1.0 - rho * rho) * e2)
-    pen_idx = torch.multinomial(torch.softmax(z_pen_logits / temp, dim=-1), 1).squeeze(-1)
-    pen_state = torch.nn.functional.one_hot(pen_idx, num_classes=3).to(z)
     return torch.cat([dx.unsqueeze(1), dy.unsqueeze(1), pen_state], dim=-1)
 
 
