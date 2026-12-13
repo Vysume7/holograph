@@ -215,7 +215,7 @@ def fuse_profile(
 
 def polish_profile(
     name: str = "my_hand",
-    pen_px: float = 3.0,
+    pen_px: float = 3.15,
     clear_cjk: bool = False,
     hc_over_spacing: float = 0.54,
 ) -> dict:
@@ -377,7 +377,7 @@ def main() -> None:
     if not a.polish_only and not a.export:
         ap.error("--export is required unless --polish-only is specified")
 
-    pen_px = a.pen_px if a.pen_px is not None else (3.0 if (a.polish or a.polish_only) else 3.2)
+    pen_px = a.pen_px if a.pen_px is not None else (3.15 if (a.polish or a.polish_only) else 3.2)
 
     if not a.polish_only:
         fuse_profile(

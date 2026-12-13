@@ -61,23 +61,41 @@ def build_ref_strokes(out_path: str = "data/p10/ref_strokes.json") -> dict:
 SIMPLE_CJK = set("一二三七八九十丁厂卜人入八几儿了力乃刀又")
 
 
+def _extract_raw_dict(raw_paths: str | list[str]) -> dict[str, list]:
+    paths = [p.strip() for p in raw_paths.split(",")] if isinstance(raw_paths, str) else list(raw_paths)
+    merged: dict[str, list] = defaultdict(list)
+    for rp in paths:
+        if not rp or not os.path.exists(rp):
+            continue
+        d = pickle.load(open(rp, "rb"))
+        for ch, items in d.items():
+            merged[ch].extend(items)
+    return dict(merged)
+
+
 def filter_harvest_chars(
-    raw_path: str = "runs/p3/my_hand_hw_chars_raw.pkl",
+    raw_path: str | list[str] = "runs/p3/my_hand_hw_chars_raw.pkl",
     out_path: str = "runs/p3/my_hand_hw_chars_clean.pkl",
     sheet_png: str = "runs/p3/my_hand_hw_clean_sheet.png",
     recog_eval_path: str = "runs/b2/recog_eval.pt",
     ref_path: str = "data/p10/ref_strokes.json",
     max_per_char: int = 12,
+    neat_filter: bool = False,
+    max_slant: float = 14.0,
+    min_stroke_ratio: float = 0.65,
+    max_aspect_diff: float = 0.35,
 ) -> dict:
-    """Filter raw harvested PDF characters via dual recognisers and stroke-count sanity."""
+    """Filter raw harvested PDF characters via dual recognisers and neatness metrics."""
+    from collections import Counter
     import torch
     import torch.nn.functional as F
     from PIL import Image, ImageDraw
     from bench.b1_cross import render
     from bench.b2_pot import load_recog
+    from p10.neatest import log_aspect, slant_of
     from p2.generate import ZH_CONTENT, best_device
 
-    raw = pickle.load(open(raw_path, "rb"))
+    raw = _extract_raw_dict(raw_path)
     zc = pickle.load(open(ZH_CONTENT, "rb"))
     refs = json.load(open(ref_path, encoding="utf-8")) if os.path.exists(ref_path) else {}
     dev = best_device()
@@ -88,7 +106,9 @@ def filter_harvest_chars(
         if not ("\u4e00" <= ch <= "\u9fff") or ch not in zc or ch not in cls_eval:
             continue
         need1 = 0.92 if ch in SIMPLE_CJK else 0.85
-        med_n = refs.get(ch, [0])[0]
+        ref_info = refs.get(ch)
+        med_n = ref_info[0] if ref_info else 0
+        ref_a = ref_info[3] if (ref_info and len(ref_info) >= 4) else None
         lo_n = max(2, int(0.35 * med_n)) if med_n >= 4 else 1
         hi_n = max(16, int(2.2 * med_n)) if med_n >= 4 else 30
         cand = []
@@ -100,7 +120,29 @@ def filter_harvest_chars(
             allp = np.concatenate(st)
             if float(np.ptp(allp[:, 0])) <= 0.0 and float(np.ptp(allp[:, 1])) <= 0.0:
                 continue
-            cand.append({"strokes": st, "p": p1, "file": g.get("file", "") if isinstance(g, dict) else "", "page": g.get("page", -1) if isinstance(g, dict) else -1})
+            try:
+                sl = float(slant_of(st))
+                la = float(log_aspect(st))
+            except Exception:
+                continue
+            sr = float(len(st) / med_n) if med_n >= 4 else 1.0
+            ad = abs(la - ref_a) if ref_a is not None else 0.0
+            if neat_filter:
+                if abs(sl) > max_slant:
+                    continue
+                if med_n >= 5 and sr < min_stroke_ratio:
+                    continue
+                if ad > max_aspect_diff:
+                    continue
+            cand.append({
+                "strokes": st,
+                "p": p1,
+                "file": g.get("file", "") if isinstance(g, dict) else "",
+                "page": g.get("page", -1) if isinstance(g, dict) else -1,
+                "slant": sl,
+                "stroke_ratio": sr,
+                "aspect_diff": ad,
+            })
         if cand:
             candidates[ch] = cand
 
@@ -124,10 +166,12 @@ def filter_harvest_chars(
             if int(t) == cid and float(p2) >= need2:
                 rec = dict(g)
                 rec["p2"] = float(p2)
-                rec["score"] = min(float(g["p"]), float(p2))
+                sc = min(float(g["p"]), float(p2))
+                rec["score"] = sc
+                rec["neat_rank"] = sc + 0.15 * min(rec["stroke_ratio"], 1.0) - 0.006 * abs(rec["slant"]) - 0.08 * rec["aspect_diff"]
                 kept.append(rec)
         if kept:
-            kept.sort(key=lambda r: -r["score"])
+            kept.sort(key=lambda r: -r["neat_rank"])
             clean[ch] = kept[:max_per_char]
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -135,10 +179,35 @@ def filter_harvest_chars(
         pickle.dump(clean, fh)
 
     total_samples = sum(len(v) for v in clean.values())
-    print(f"Filtered harvest: {len(clean)} distinct CJK chars / {total_samples} clean samples -> {out_path}", flush=True)
+    by_file = Counter(g.get("file", "?") for vs in clean.values() for g in vs)
+    strict_chars = {
+        ch for ch, vs in clean.items()
+        if any(abs(g["slant"]) <= 10.0 and g["stroke_ratio"] >= 0.80 and g["score"] >= 0.92 for g in vs)
+    }
+    strict_samples = sum(
+        sum(1 for g in vs if abs(g["slant"]) <= 10.0 and g["stroke_ratio"] >= 0.80 and g["score"] >= 0.92)
+        for vs in clean.values()
+    )
+    print(
+        f"Filtered harvest: {len(clean)} distinct CJK chars / {total_samples} samples "
+        f"(strict-neat: {len(strict_chars)} chars / {strict_samples} samples, files={dict(by_file)}) -> {out_path}",
+        flush=True,
+    )
 
-    # Render up to 90 distinct characters with [CASIA Template | Extracted Stroke] side by side
-    show = sorted(clean.keys(), key=lambda c: (-clean[c][0]["score"], -len(clean[c])))[:90]
+    # Render up to 90 distinct characters with [CASIA Template | Extracted Stroke] side by side,
+    # interleaving across source files so all PDFs are inspected
+    by_src: dict[str, list[str]] = defaultdict(list)
+    for ch in sorted(clean.keys(), key=lambda c: (-clean[c][0]["neat_rank"], -len(clean[c]))):
+        by_src[clean[ch][0].get("file", "")].append(ch)
+    show = []
+    src_lists = [by_src[k] for k in sorted(by_src.keys())]
+    idx_s = 0
+    while len(show) < 90 and any(idx_s < len(lst) for lst in src_lists):
+        for lst in src_lists:
+            if idx_s < len(lst) and len(show) < 90:
+                show.append(lst[idx_s])
+        idx_s += 1
+
     if show:
         cell = 64
         cols = 6
@@ -151,17 +220,46 @@ def filter_harvest_chars(
             r, c = divmod(idx, cols)
             x0, y0 = 5 + c * tile_w, 5 + r * tile_h
             tmpl = Image.fromarray(zc[ch].astype(np.uint8))
-            mine = Image.fromarray(render(clean[ch][0]["strokes"], size=cell, width=2))
+            g0 = clean[ch][0]
+            mine = Image.fromarray(render(g0["strokes"], size=cell, width=2))
             canvas.paste(tmpl, (x0, y0))
             canvas.paste(mine, (x0 + cell + 2, y0))
             draw.rectangle([x0, y0, x0 + cell - 1, y0 + cell - 1], outline=(210, 210, 210))
             draw.rectangle([x0 + cell + 2, y0, x0 + 2 * cell + 1, y0 + cell - 1], outline=(180, 200, 230))
-            sc = clean[ch][0]["score"]
-            draw.text((x0 + 2, y0 + cell + 1), f"n={len(clean[ch])} s={sc:.2f}", fill=(60, 60, 60))
+            tag = g0.get("file", "")[:3]
+            draw.text((x0 + 2, y0 + cell + 1), f"{tag} s={g0['score']:.2f} sl={abs(g0['slant']):.0f}", fill=(60, 60, 60))
         os.makedirs(os.path.dirname(os.path.abspath(sheet_png)), exist_ok=True)
         canvas.save(sheet_png)
         print(f"Wrote harvested visual sheet ({len(show)} chars) -> {sheet_png}", flush=True)
-    return {"distinct": len(clean), "samples": total_samples, "out_path": out_path, "sheet_png": sheet_png}
+    return {"distinct": len(clean), "samples": total_samples, "strict_distinct": len(strict_chars), "out_path": out_path, "sheet_png": sheet_png}
+
+
+def _is_strict_neat(item: dict | list) -> bool:
+    if not isinstance(item, dict):
+        return True
+    return (
+        abs(float(item.get("slant", 0.0))) <= 10.0
+        and float(item.get("stroke_ratio", 1.0)) >= 0.80
+        and float(item.get("score", 1.0)) >= 0.92
+    )
+
+
+def _sample_training_batch(
+    rng: np.random.Generator,
+    sheet_train: list[tuple[str, list]],
+    extra_train: list[tuple[str, list]],
+    batch: int,
+    sheet_ratio: float,
+) -> list[tuple[str, list]]:
+    if sheet_ratio > 0.0 and sheet_train and extra_train:
+        n_sheet = min(batch, max(1, round(batch * sheet_ratio)))
+        n_extra = max(0, batch - n_sheet)
+        s_idx = rng.choice(len(sheet_train), n_sheet, replace=n_sheet > len(sheet_train))
+        e_idx = rng.choice(len(extra_train), n_extra, replace=n_extra > len(extra_train)) if n_extra > 0 else []
+        return [sheet_train[int(i)] for i in s_idx] + [extra_train[int(i)] for i in e_idx]
+    pool = sheet_train + extra_train
+    idx = rng.choice(len(pool), min(batch, len(pool)), replace=False)
+    return [pool[int(i)] for i in idx]
 
 
 def finetune_profile(
@@ -176,6 +274,9 @@ def finetune_profile(
     max_per_char: int = 6,
     out_ckpt: str | None = None,
     out_log: str | None = None,
+    init_ckpt: str | None = None,
+    sheet_ratio: float = 0.0,
+    strict_neat: bool = False,
 ) -> dict:
     """Fine-tune SDT Chinese decoders on pure vector own_cjk (+ harvested PDFs) with held-out early stopping."""
     import torch
@@ -194,8 +295,7 @@ def finetune_profile(
     held_char_set = {c for c, _ in test}
 
     sheet_train = [(c, s) for c, vs in gen.get("own_cjk", {}).items() for s in vs if c in zc and s]
-    train = list(sheet_train)
-    extra_count = 0
+    extra_train: list[tuple[str, list]] = []
     extra_distinct = 0
     if extra_chars_path and os.path.exists(extra_chars_path):
         extra = pickle.load(open(extra_chars_path, "rb"))
@@ -204,21 +304,26 @@ def finetune_profile(
                 continue
             added = 0
             for item in vs:
+                if strict_neat and not _is_strict_neat(item):
+                    continue
                 s = item["strokes"] if isinstance(item, dict) else item
                 if not s:
                     continue
-                train.append((c, s))
-                extra_count += 1
+                extra_train.append((c, s))
                 added += 1
                 if added >= max_per_char:
                     break
             if added:
                 extra_distinct += 1
 
+    train = sheet_train + extra_train
     if not test:
         test = train[: max(1, len(train) // 5)]
 
     model = load_sdt("configs/CHINESE_CASIA.yml", os.path.join(SDT, "model_zoo/Chinese/checkpoint-iter199999.pth"))
+    if init_ckpt and os.path.exists(init_ckpt):
+        model.load_state_dict(torch.load(init_ckpt, map_location=dev, weights_only=False))
+        print(f"Initialized SDT weights from {init_ckpt}", flush=True)
     step_frac = sdt_step_frac(gen["cjk"]) if gen.get("cjk") else 0.11
 
     style15 = torch.tensor(kit["zh_style"][:, None] / 255.0, dtype=torch.float32, device=dev)
@@ -251,7 +356,8 @@ def finetune_profile(
     no_improve = 0
     print(
         f"finetune ({dev}): train={len(train)} ({len({c for c, _ in train})} distinct; "
-        f"sheet={len(sheet_train)}, extra={extra_count} across {extra_distinct} chars), "
+        f"sheet={len(sheet_train)}, extra={len(extra_train)} across {extra_distinct} chars, "
+        f"sheet_ratio={sheet_ratio:.2f}, strict_neat={strict_neat}), "
         f"test={len(test)} ({len({c for c, _ in test})} distinct), step_frac={step_frac:.4f}, step 0 test_loss={step0_loss:.4f}",
         flush=True,
     )
@@ -261,12 +367,12 @@ def finetune_profile(
         model.train()
         for mod in (model.Feat_Encoder, model.content_encoder, model.base_encoder):
             mod.eval()
-        idx = rng.choice(len(train), min(batch, len(train)), replace=False)
+        batch_items = _sample_training_batch(rng, sheet_train, extra_train, batch, sheet_ratio)
         loss = pen_loss(
             model,
             style_pair(),
-            [to_seq(jitter(train[i][1], rng), step_frac) for i in idx],
-            cont([train[i][0] for i in idx]),
+            [to_seq(jitter(st, rng), step_frac) for _, st in batch_items],
+            cont([ch for ch, _ in batch_items]),
             dev,
         )
         opt.zero_grad()
@@ -303,8 +409,11 @@ def finetune_profile(
         "device": str(dev),
         "n_train": len(train),
         "n_train_distinct": len({c for c, _ in train}),
-        "n_extra": extra_count,
+        "n_extra": len(extra_train),
         "n_extra_distinct": extra_distinct,
+        "sheet_ratio": sheet_ratio,
+        "strict_neat": strict_neat,
+        "init_ckpt": init_ckpt,
         "n_test": len(test),
         "step_frac": step_frac,
         "step0_test_loss": step0_loss,
@@ -431,9 +540,10 @@ def benchmark_profile(
     max_keep: int = 6,
     cand_ckpt: str | None = None,
     prev_ckpt: str | None = None,
+    extra_ckpts: list[tuple[str, str]] | None = None,
     out_prefix: str | None = None,
 ) -> dict:
-    """Compare cached/base/previous-FT/candidate-FT glyph quality on held-out + demo chars."""
+    """Compare cached/base/previous-FT/extra-FT/candidate-FT glyph quality on held-out + demo chars."""
     import p10.neatest as neatest
     import torch
     from bench.b1_cross import SDT
@@ -478,15 +588,18 @@ def benchmark_profile(
     dict_a = {c: gen.get("cjk", {}).get(c) or gen.get("own_cjk", {}).get(c, []) for c in eval_chars}
     dict_b = generate_set(None)
     dict_prev = generate_set(prev_ckpt) if (prev_ckpt and os.path.exists(prev_ckpt)) else {}
-    dict_c = generate_set(ft_ckpt) if os.path.exists(ft_ckpt) else {}
 
     variants_eval = [("B_base_neatest", "Base+", dict_b)]
-    if any(dict_a.values()):
+    if not extra_ckpts and any(dict_a.values()):
         variants_eval.insert(0, ("A_cached", "A:Cached", dict_a))
     if dict_prev:
         variants_eval.append(("C_ft62_neatest", "FT62+", dict_prev))
-    if dict_c:
-        variants_eval.append(("D_ft_cand_neatest", "FT_HW+", dict_c))
+    for lbl, ck_p in (extra_ckpts or []):
+        if os.path.exists(ck_p):
+            variants_eval.append((f"E_{lbl}", lbl, generate_set(ck_p)))
+    if os.path.exists(ft_ckpt):
+        cand_lbl = "S2+" if extra_ckpts else "FT_HW+"
+        variants_eval.append(("D_ft_cand_neatest", cand_lbl, generate_set(ft_ckpt)))
 
     results = {}
     for key, _, d in variants_eval:
@@ -521,6 +634,10 @@ def main() -> None:
     ap.add_argument("--name", default="my_hand")
     ap.add_argument("--build-ref-strokes", action="store_true")
     ap.add_argument("--filter-harvest", action="store_true")
+    ap.add_argument("--neat-filter", action="store_true")
+    ap.add_argument("--max-slant", type=float, default=14.0)
+    ap.add_argument("--min-stroke-ratio", type=float, default=0.65)
+    ap.add_argument("--max-aspect-diff", type=float, default=0.35)
     ap.add_argument("--raw-chars", default="runs/p3/my_hand_hw_chars_raw.pkl")
     ap.add_argument("--clean-chars", default="runs/p3/my_hand_hw_chars_clean.pkl")
     ap.add_argument("--clean-sheet", default="runs/p3/my_hand_hw_clean_sheet.png")
@@ -528,10 +645,14 @@ def main() -> None:
     ap.add_argument("--benchmark", action="store_true")
     ap.add_argument("--extra-chars", default=None)
     ap.add_argument("--max-per-char", type=int, default=6)
+    ap.add_argument("--init-ckpt", default=None)
+    ap.add_argument("--sheet-ratio", type=float, default=0.0)
+    ap.add_argument("--strict-neat", action="store_true")
     ap.add_argument("--out-ckpt", default=None)
     ap.add_argument("--out-log", default=None)
     ap.add_argument("--cand-ckpt", default=None)
     ap.add_argument("--prev-ckpt", default=None)
+    ap.add_argument("--extra-ckpt", action="append", default=[], help="Repeatable LABEL=PATH checkpoint to compare")
     ap.add_argument("--out-prefix", default=None)
     ap.add_argument("--steps", type=int, default=600)
     ap.add_argument("--lr", type=float, default=1.5e-5)
@@ -559,6 +680,10 @@ def main() -> None:
             out_path=a.clean_chars,
             sheet_png=a.clean_sheet,
             max_per_char=max(a.max_per_char, 12),
+            neat_filter=a.neat_filter,
+            max_slant=a.max_slant,
+            min_stroke_ratio=a.min_stroke_ratio,
+            max_aspect_diff=a.max_aspect_diff,
         )
     if a.finetune:
         finetune_profile(
@@ -573,8 +698,16 @@ def main() -> None:
             max_per_char=a.max_per_char,
             out_ckpt=a.out_ckpt,
             out_log=a.out_log,
+            init_ckpt=a.init_ckpt,
+            sheet_ratio=a.sheet_ratio,
+            strict_neat=a.strict_neat,
         )
     if a.benchmark:
+        parsed_extra = []
+        for spec in a.extra_ckpt:
+            if "=" in spec:
+                lbl, path = spec.split("=", 1)
+                parsed_extra.append((lbl.strip(), path.strip()))
         benchmark_profile(
             name=a.name,
             temp=a.temp,
@@ -585,6 +718,7 @@ def main() -> None:
             max_keep=a.max_keep,
             cand_ckpt=a.cand_ckpt,
             prev_ckpt=a.prev_ckpt,
+            extra_ckpts=parsed_extra or None,
             out_prefix=a.out_prefix,
         )
 

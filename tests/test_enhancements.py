@@ -369,3 +369,20 @@ def test_homework_dense_grid_uses_free_rows_and_cpu_row_path():
     kinds = ("cjk", "digit", "latin", "punct")
     rp = row_path([s1, s2, s3], DummyRecog().eval(), cls_kind, kinds, SimpleNamespace(max_merge=4, w_geo=0.3, char_cost=1.0))
     assert rp is not None
+
+
+def test_train_script_strict_neat_and_sheet_ratio():
+    from scripts.train_and_eval_my_hand import _is_strict_neat, _sample_training_batch
+
+    assert _is_strict_neat({"slant": -5.0, "stroke_ratio": 0.85, "score": 0.95})
+    assert not _is_strict_neat({"slant": 12.0, "stroke_ratio": 0.90, "score": 0.95})
+    assert not _is_strict_neat({"slant": 3.0, "stroke_ratio": 0.60, "score": 0.95})
+    assert not _is_strict_neat({"slant": 3.0, "stroke_ratio": 0.90, "score": 0.85})
+
+    rng = np.random.default_rng(42)
+    sheet = [(f"s{i}", [np.zeros((2, 2))]) for i in range(10)]
+    extra = [(f"e{i}", [np.zeros((2, 2))]) for i in range(20)]
+    batch = _sample_training_batch(rng, sheet, extra, batch=20, sheet_ratio=0.65)
+    assert len(batch) == 20
+    assert sum(1 for ch, _ in batch if ch.startswith("s")) == 13
+    assert sum(1 for ch, _ in batch if ch.startswith("e")) == 7
