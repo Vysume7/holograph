@@ -215,13 +215,14 @@ def fuse_profile(
 
 def polish_profile(
     name: str = "my_hand",
-    pen_px: float = 3.4,
+    pen_px: float = 3.0,
     clear_cjk: bool = False,
+    hc_over_spacing: float = 0.54,
 ) -> dict:
-    """Clean up noisy scan calibration and enable tidy layout + sharper SDT settings."""
+    """Clean up noisy scan calibration and enable straight, neat half-line layout settings."""
     import copy
     from p11.build import _digit_shape
-    from p3.calibrate import PRIOR_IRREG, PRIOR_LOOSE
+    from p3.calibrate import PRIOR_LOOSE
 
     prof_dir = os.path.join(ROOT, "data/p3", name)
     if not os.path.isdir(prof_dir):
@@ -233,17 +234,23 @@ def polish_profile(
 
     with open(kit_path, "rb") as fh:
         kit = pickle.load(fh)
-    with open(gen_path, "rb") as fh:
-        gen = pickle.load(fh)
 
     if os.path.exists(calib_path):
         with open(calib_path, encoding="utf-8") as fh:
             calib = json.load(fh)
     else:
-        calib = {"irreg": copy.deepcopy(PRIOR_IRREG)}
+        calib = {}
 
     calib["loose"] = copy.deepcopy(PRIOR_LOOSE)
-    calib.setdefault("irreg", copy.deepcopy(PRIOR_IRREG))
+    calib["irreg"] = {
+        "size_sd": 0.05,
+        "base_sd": 0.015,
+        "gap_sd": 0.15,
+        "gap_scale": 0.85,
+        "tilt_mean": 0.0,
+        "tilt_sd": 0.15,
+        "start_sd": 0.35,
+    }
     calib["pen_px"] = float(pen_px)
 
     style = dict(kit.get("style", {}))
@@ -263,11 +270,6 @@ def polish_profile(
         if not np.isfinite(asp_c):
             asp_c = -0.05
 
-    if style.get("n_gap_cjk", 0) >= 15 and np.isfinite(style.get("gap_cjk", np.nan)):
-        gap_cjk = float(np.clip(style["gap_cjk"], 0.14, 0.22))
-    else:
-        gap_cjk = 0.17
-
     if style.get("n_rel_h_digit", 0) >= 5 and np.isfinite(style.get("rel_h_digit", np.nan)):
         rel_h_digit = float(np.clip(style["rel_h_digit"], 0.68, 0.78))
     else:
@@ -277,13 +279,13 @@ def polish_profile(
         {
             "slant_cjk": float(sl_c),
             "aspect_cjk": float(asp_c),
-            "gap_cjk": gap_cjk,
+            "gap_cjk": 0.16,
             "slant_digit": float(sl_d),
             "aspect_digit": float(asp_d),
             "rel_h_digit": rel_h_digit,
             "gap_digit": 0.14,
             "base_off_digit": -0.08,
-            "steady": 0.65,
+            "steady": 0.20,
         }
     )
     kit["style"] = style
@@ -291,43 +293,66 @@ def polish_profile(
         "name": name,
         "zh": "我的手写",
         "tidy": {
-            "messy": 0.45,
+            "messy": 0.10,
             "cjk_even": 1.0,
-            "keep_p": 0.90,
-            "variants": 8,
-            "temp": 0.35,
+            "keep_p": 0.95,
+            "variants": 12,
+            "temp": 0.28,
+            "full_strokes": True,
+            "slant_keep": 0.65,
+            "square": 0.15,
+            "max_keep": 6,
         },
     }
     kit["paper"] = {
-        "hc_over_spacing": 0.62,
+        "hc_over_spacing": float(hc_over_spacing),
         "spacing_mm": 8.0,
-        "hc_mm": 4.96,
+        "hc_mm": round(8.0 * float(hc_over_spacing), 2),
         "bottom_above_rule": 0.08,
         "start_offset_mm": 2.0,
         "n_rows": kit.get("paper", {}).get("n_rows", 0),
     }
 
     sdt_path = os.path.join(prof_dir, "sdt_ft.pt")
+    cjk_count = None
     if clear_cjk:
         if os.path.exists(sdt_path):
             os.remove(sdt_path)
             print(f"Removed {sdt_path}", flush=True)
+        with open(gen_path, "rb") as fh:
+            gen = pickle.load(fh)
         gen["cjk"] = {}
+        gen_tmp = f"{gen_path}.{os.getpid()}.tmp"
+        with open(gen_tmp, "wb") as fh:
+            pickle.dump(gen, fh)
+        os.replace(gen_tmp, gen_path)
+        cjk_count = 0
+    elif os.path.exists(gen_path):
+        with open(gen_path, "rb") as fh:
+            cjk_count = len(pickle.load(fh).get("cjk", {}))
 
-    with open(kit_path, "wb") as fh:
+    kit_tmp = f"{kit_path}.{os.getpid()}.tmp"
+    with open(kit_tmp, "wb") as fh:
         pickle.dump(kit, fh)
-    with open(gen_path, "wb") as fh:
-        pickle.dump(gen, fh)
-    with open(calib_path, "w", encoding="utf-8") as fh:
+    os.replace(kit_tmp, kit_path)
+
+    calib_tmp = f"{calib_path}.{os.getpid()}.tmp"
+    with open(calib_tmp, "w", encoding="utf-8") as fh:
         json.dump(calib, fh, indent=1)
+    os.replace(calib_tmp, calib_path)
 
     res = {
         "pen_px": calib["pen_px"],
-        "style": {k: round(style[k], 3) for k in ("slant_cjk", "aspect_cjk", "slant_digit", "aspect_digit", "steady")},
+        "paper": kit["paper"],
+        "style": {k: round(style[k], 3) for k in ("slant_cjk", "aspect_cjk", "slant_digit", "aspect_digit", "gap_cjk", "steady")},
         "tidy": kit["preset"]["tidy"],
-        "cjk_count": len(gen.get("cjk", {})),
+        "cjk_count": cjk_count,
     }
-    print(f"{name}: polished -> pen_px={res['pen_px']}, style={res['style']}, tidy={res['tidy']}, cjk={res['cjk_count']}", flush=True)
+    print(
+        f"{name}: polished -> pen_px={res['pen_px']}, hc_over_spacing={kit['paper']['hc_over_spacing']} "
+        f"(hc_mm={kit['paper']['hc_mm']}), style={res['style']}, tidy={res['tidy']}, cjk={res['cjk_count']}",
+        flush=True,
+    )
     return res
 
 
@@ -338,7 +363,8 @@ def main() -> None:
     ap.add_argument("--recog", default="runs/b2/recog.pt", help="Character recogniser checkpoint")
     ap.add_argument("--backup-dir", default=None, help="Backup folder (defaults to data/p3/<name>_v1_backup)")
     ap.add_argument("--clear-cjk", action="store_true", help="Drop sdt_ft.pt and clear old gen['cjk']")
-    ap.add_argument("--pen-px", type=float, default=None, help="Pen width in calib.json (default 3.4 with polish, 3.2 otherwise)")
+    ap.add_argument("--pen-px", type=float, default=None, help="Pen width in calib.json (default 3.0 with polish, 3.2 otherwise)")
+    ap.add_argument("--hc-over-spacing", type=float, default=0.54, help="Chinese height ratio over rule spacing when polishing")
     ap.add_argument("--check-png", default=None, help="Optional verification PNG from p3.ingest.check_sheet")
     ap.add_argument("--polish", action="store_true", help="Also apply layout/calibration polish after fusing")
     ap.add_argument("--polish-only", action="store_true", help="Only polish an existing profile without re-reading an export")
@@ -351,7 +377,7 @@ def main() -> None:
     if not a.polish_only and not a.export:
         ap.error("--export is required unless --polish-only is specified")
 
-    pen_px = a.pen_px if a.pen_px is not None else (3.4 if (a.polish or a.polish_only) else 3.2)
+    pen_px = a.pen_px if a.pen_px is not None else (3.0 if (a.polish or a.polish_only) else 3.2)
 
     if not a.polish_only:
         fuse_profile(
@@ -364,7 +390,12 @@ def main() -> None:
             check_png=a.check_png,
         )
     if a.polish or a.polish_only:
-        polish_profile(name=a.name, pen_px=pen_px, clear_cjk=a.clear_cjk and a.polish_only)
+        polish_profile(
+            name=a.name,
+            pen_px=pen_px,
+            clear_cjk=a.clear_cjk and a.polish_only,
+            hc_over_spacing=a.hc_over_spacing,
+        )
 
 
 if __name__ == "__main__":
