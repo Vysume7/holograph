@@ -425,9 +425,9 @@ class Profile:
         try:                                        # only now: writing with a preset's library needs no torch
             import torch
             from bench.b1_cross import SDT
-            from p2.generate import ZH_CONTENT, filter_variants, load_sdt, run
-            if not (torch.cuda.is_available() and os.path.exists(ZH_CONTENT)):
-                raise ImportError("no CUDA GPU or no SDT content file")
+            from p2.generate import ZH_CONTENT, best_device, filter_variants, load_sdt, run
+            if not os.path.exists(ZH_CONTENT):
+                raise ImportError("no SDT content file")
         except Exception as e:
             borrowed = self.borrow(need)
             need = [c for c in need if c not in borrowed]
@@ -442,9 +442,10 @@ class Profile:
         missing = [c for c in need if c not in zh_content]
         need = [c for c in need if c in zh_content]
         if need:
+            dev = best_device()
             m = load_sdt("configs/CHINESE_CASIA.yml", os.path.join(SDT, "model_zoo/Chinese/checkpoint-iter199999.pth"))
             if os.path.exists(self.P.sdt):             # a person's fine-tuned model; presets use the base model
-                m.load_state_dict(torch.load(self.P.sdt, map_location="cuda"))
+                m.load_state_dict(torch.load(self.P.sdt, map_location=dev, weights_only=False))
             out = {"x": {"cjk": {c: [] for c in need}, "en": {}}}
             for v in range(variants):
                 for a in range(0, len(need), 64):
@@ -458,7 +459,8 @@ class Profile:
                 pickle.dump(self.gen, f)
             os.replace(tmp, self.P.gen)
             del m
-            torch.cuda.empty_cache()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         print(f"generated {len(need)} Chinese characters" + (f"; no model content for {''.join(missing)}" if missing else ""),
               flush=True)
         return missing

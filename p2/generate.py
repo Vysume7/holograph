@@ -31,6 +31,14 @@ USERS = "data/p2/users.pkl"
 OUT = "data/p2/gen.pkl"
 
 
+def best_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
 def load_sdt(cfg_file, ckpt):
     sys.path.insert(0, SDT)
     from parse_config import cfg, cfg_from_file, assert_and_infer_cfg
@@ -40,7 +48,7 @@ def load_sdt(cfg_file, ckpt):
     m = SDT_Generator(num_encoder_layers=cfg.MODEL.ENCODER_LAYERS, num_head_layers=cfg.MODEL.NUM_HEAD_LAYERS,
                       wri_dec_layers=cfg.MODEL.WRI_DEC_LAYERS, gly_dec_layers=cfg.MODEL.GLY_DEC_LAYERS)
     m.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=False))
-    return m.cuda().eval()
+    return m.to(best_device()).eval()
 
 
 def _sample_gmm(gmm_pred, temp):
@@ -122,8 +130,9 @@ def run(model, style, content, chars, temp, max_len, seed):
     """style (15, 64, 64) uint8 -> {char: strokes}"""
     if not chars:
         return {}
-    s = torch.tensor(style[None, :, None] / 255.0, dtype=torch.float32).cuda().repeat(len(chars), 1, 1, 1, 1)
-    c = torch.tensor(np.stack([content[ch] for ch in chars])[:, None] / 255.0, dtype=torch.float32).cuda()
+    dev = next(model.parameters()).device
+    s = torch.tensor(style[None, :, None] / 255.0, dtype=torch.float32, device=dev).repeat(len(chars), 1, 1, 1, 1)
+    c = torch.tensor(np.stack([content[ch] for ch in chars])[:, None] / 255.0, dtype=torch.float32, device=dev)
     torch.manual_seed(seed)
     if len(inspect.signature(model.inference).parameters) >= 4:
         pred = model.inference(s, c, max_len, temp).cpu().numpy()
@@ -136,9 +145,10 @@ def filter_variants(out, recog, keep_p=0.1, min_keep=2, top1=False):
     """Keep the variants the recogniser reads as the intended character (p >= keep_p), at least
     the best min_keep, so SDT artefacts do not reach the page. In place on {user: {part: {ch: [...]}}}."""
     from bench.b2_pot import Recog
-    ck = torch.load(recog, map_location="cuda", weights_only=False)
+    dev = best_device()
+    ck = torch.load(recog, map_location=dev, weights_only=False)
     cls = {c: i for i, c in enumerate(ck["classes"])}
-    rec = Recog(len(cls)).cuda()
+    rec = Recog(len(cls)).to(dev)
     rec.load_state_dict(ck["model"])
     rec.eval()
     kept = tot = 0
@@ -147,7 +157,10 @@ def filter_variants(out, recog, keep_p=0.1, min_keep=2, top1=False):
             for ch, vs in out[w][part].items():
                 if ch not in cls or not vs:
                     continue
-                imgs = torch.tensor(np.stack([render(v) if v else np.full((64, 64), 255, np.uint8) for v in vs])).cuda()
+                imgs = torch.tensor(
+                    np.stack([render(v) if v else np.full((64, 64), 255, np.uint8) for v in vs]),
+                    device=dev,
+                )
                 with torch.no_grad():
                     P = torch.softmax(rec(imgs).float(), 1)
                     p = P[:, cls[ch]].cpu().numpy()
@@ -171,7 +184,8 @@ def warp_pool(users, recog, amp=0.06, n=24, tries=8, keep_p=0.5, seed=0):
     -> {user: {digit: [strokes, ...]}}"""
     from bench.b2_pot import load_recog
     from p2.page import warp
-    rec, cls = load_recog(recog)
+    dev = best_device()
+    rec, cls = load_recog(recog, dev=dev)
     rng = np.random.default_rng(seed)
     out = {}
     for w, u in sorted(users.items()):
@@ -180,7 +194,7 @@ def warp_pool(users, recog, amp=0.06, n=24, tries=8, keep_p=0.5, seed=0):
             st = [np.asarray(x, np.float64) for x in st]
             for _ in range(n):
                 cand = [warp(st, rng, amp) for _ in range(tries)]
-                x = torch.tensor(np.stack([render(g) for g in cand])).cuda()
+                x = torch.tensor(np.stack([render(g) for g in cand]), device=dev)
                 with torch.no_grad():
                     p = torch.softmax(rec(x).float(), 1)[:, cls[ch]].cpu().numpy()
                 ok = np.flatnonzero(p >= keep_p)
@@ -222,7 +236,8 @@ def main():
                 out[w]["cjk"][c].append(s)
         print(f"{n + 1}/{len(users)} {w} Chinese done", flush=True)
     del zh
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     en = load_sdt("configs/English_CASIA.yml", "data/sdt_en/checkpoint-iter91999.pth")
     for n, (w, u) in enumerate(sorted(users.items())):
         dg = [render(s, width=1) for _, s in u["kit_digits"]]
