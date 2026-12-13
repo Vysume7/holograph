@@ -36,6 +36,7 @@ def fuse_profile(
     from p11.sheets import items
     from p3.generate import guarded_pool
     from p3.ingest import build as ingest, check_sheet
+    from p3.irregular import row_stats
 
     prof_dir = os.path.join(ROOT, "data/p3", name)
     if not os.path.isdir(prof_dir):
@@ -113,6 +114,32 @@ def fuse_profile(
                 own_cjk[row["ch"]].append(row["stroke_list"])
         gen["own_cjk"] = dict(own_cjk)
 
+    # 3b. Natural/held/formula lines, row targets & finite real-line style metrics
+    targets_path = os.path.join(prof_dir, "targets.json")
+    if any(u["lines"].values()):
+        kit["lines"] = u["lines"]
+    if u["kit_rows"]:
+        kit["kit_rows"] = u["kit_rows"]
+        kit["held_rows"] = u["held_rows"]
+        by = defaultdict(list)
+        for row in u["kit_rows"]:
+            by[(row["page"], row["line"])].append(row)
+        for key in by:
+            by[key].sort(key=lambda r: r["pos"])
+        targets = {}
+        if os.path.exists(targets_path):
+            with open(targets_path, encoding="utf-8") as fh:
+                targets = json.load(fh)
+        targets["rows"] = row_stats(by)
+        with open(targets_path, "w", encoding="utf-8") as fh:
+            json.dump(targets, fh, indent=1)
+
+        style = dict(kit.get("style", {}))
+        for k, v in u["style"].items():
+            if np.isfinite(v):
+                style[k] = float(v) if isinstance(v, (float, np.floating)) else int(v)
+        kit["style"] = style
+
     # 4. Optional clean-base reset (drop raster-finetuned weights and broken CJK cache)
     sdt_path = os.path.join(prof_dir, "sdt_ft.pt")
     if clear_cjk:
@@ -150,6 +177,8 @@ def fuse_profile(
         "fused_letters_digits": "".join(sorted(ld_pool)),
         "fused_symbols": "".join(sorted(ops_pool)),
         "fused_own_cjk": len(gen.get("own_cjk", {})),
+        "aligned_kit_rows": len(u["kit_rows"]),
+        "aligned_held_rows": len(u["held_rows"]),
         "cleared_cjk": bool(clear_cjk),
     }
     kit["sheet"] = sheet_meta
@@ -168,6 +197,8 @@ def fuse_profile(
         "own_warp_count": len(gen.get("own_warp", {})),
         "ops_warp_chars": sorted(gen.get("ops_warp", {}).keys()),
         "cjk_count": len(gen.get("cjk", {})),
+        "aligned_kit_rows": len(u["kit_rows"]),
+        "aligned_held_rows": len(u["held_rows"]),
         "paper": kit.get("paper"),
         "pen_px": calib["pen_px"] if calib is not None else None,
     }
@@ -175,7 +206,8 @@ def fuse_profile(
         f"{name}: own_cjk={summary['own_cjk']}, zh_style={summary['zh_style_shape']}, "
         f"own_warp={summary['own_warp_count']} ({summary['own_warp_chars']}), "
         f"ops_warp={len(summary['ops_warp_chars'])} ({''.join(summary['ops_warp_chars'])}), "
-        f"cjk={summary['cjk_count']}, paper={summary['paper']}, pen_px={summary['pen_px']}",
+        f"cjk={summary['cjk_count']}, aligned_rows=({summary['aligned_kit_rows']}, {summary['aligned_held_rows']}), "
+        f"paper={summary['paper']}, pen_px={summary['pen_px']}",
         flush=True,
     )
     return summary
@@ -214,27 +246,41 @@ def polish_profile(
     calib.setdefault("irreg", copy.deepcopy(PRIOR_IRREG))
     calib["pen_px"] = float(pen_px)
 
+    style = dict(kit.get("style", {}))
     sl_d, asp_d = _digit_shape(kit.get("kit_box_digits") or kit.get("kit_digits") or [])
     if not np.isfinite(sl_d):
         sl_d = 6.0
     if not np.isfinite(asp_d):
         asp_d = -0.60
 
-    sl_c, asp_c = _digit_shape(kit.get("kit_zh") or [])
-    if not np.isfinite(sl_c):
-        sl_c = 3.5
-    if not np.isfinite(asp_c):
-        asp_c = -0.05
+    if style.get("n_slant_cjk", 0) >= 15 and np.isfinite(style.get("slant_cjk", np.nan)):
+        sl_c = float(style["slant_cjk"])
+        asp_c = float(style["aspect_cjk"]) if np.isfinite(style.get("aspect_cjk", np.nan)) else -0.05
+    else:
+        sl_c, asp_c = _digit_shape(kit.get("kit_zh") or [])
+        if not np.isfinite(sl_c):
+            sl_c = 3.5
+        if not np.isfinite(asp_c):
+            asp_c = -0.05
 
-    style = dict(kit.get("style", {}))
+    if style.get("n_gap_cjk", 0) >= 15 and np.isfinite(style.get("gap_cjk", np.nan)):
+        gap_cjk = float(np.clip(style["gap_cjk"], 0.14, 0.22))
+    else:
+        gap_cjk = 0.17
+
+    if style.get("n_rel_h_digit", 0) >= 5 and np.isfinite(style.get("rel_h_digit", np.nan)):
+        rel_h_digit = float(np.clip(style["rel_h_digit"], 0.68, 0.78))
+    else:
+        rel_h_digit = 0.72
+
     style.update(
         {
             "slant_cjk": float(sl_c),
             "aspect_cjk": float(asp_c),
-            "gap_cjk": 0.17,
+            "gap_cjk": gap_cjk,
             "slant_digit": float(sl_d),
             "aspect_digit": float(asp_d),
-            "rel_h_digit": 0.72,
+            "rel_h_digit": rel_h_digit,
             "gap_digit": 0.14,
             "base_off_digit": -0.08,
             "steady": 0.65,
